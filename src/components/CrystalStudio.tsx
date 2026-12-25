@@ -1,0 +1,645 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { Box, Grid2x2, RefreshCw, RotateCcw } from 'lucide-react';
+import { Locale, UiStrings } from '../i18n';
+
+type CrystalId = 'nacl' | 'cscl' | 'diamond' | 'fcc';
+
+interface CrystalAtom {
+  pos: [number, number, number]; // Fractional coordinates in [0, 1]
+  color: number;
+  radius: number;
+  species: string;
+}
+
+interface CrystalDef {
+  id: CrystalId;
+  formula: Record<string, string>;
+  cn: Record<string, string>;
+  zCount: string;
+  sharingBreakdown: Record<string, Array<{ label: string; calc: string; total: string }>>;
+  note: Record<string, string>;
+  buildUnitCell: () => { atoms: CrystalAtom[]; bonds: Array<[number, number]> };
+}
+
+function buildNaCl(): { atoms: CrystalAtom[]; bonds: Array<[number, number]> } {
+  const atoms: CrystalAtom[] = [];
+  const bonds: Array<[number, number]> = [];
+  // Cl- (green, larger) on FCC sites (corners + faces); Na+ (purple-silver, smaller) on edge centers + body center
+  for (let x = 0; x <= 2; x++) {
+    for (let y = 0; y <= 2; y++) {
+      for (let z = 0; z <= 2; z++) {
+        const isCl = (x + y + z) % 2 === 0;
+        atoms.push({
+          pos: [x / 2, y / 2, z / 2],
+          color: isCl ? 0x1a7f46 : 0x7b3fb8,
+          radius: isCl ? 0.36 : 0.24,
+          species: isCl ? 'Cl⁻' : 'Na⁺'
+        });
+      }
+    }
+  }
+  for (let i = 0; i < atoms.length; i++) {
+    for (let j = i + 1; j < atoms.length; j++) {
+      const d = Math.hypot(
+        atoms[i].pos[0] - atoms[j].pos[0],
+        atoms[i].pos[1] - atoms[j].pos[1],
+        atoms[i].pos[2] - atoms[j].pos[2]
+      );
+      if (Math.abs(d - 0.5) < 0.02) bonds.push([i, j]);
+    }
+  }
+  return { atoms, bonds };
+}
+
+function buildCsCl(): { atoms: CrystalAtom[]; bonds: Array<[number, number]> } {
+  const atoms: CrystalAtom[] = [];
+  const bonds: Array<[number, number]> = [];
+  for (const x of [0, 1]) {
+    for (const y of [0, 1]) {
+      for (const z of [0, 1]) {
+        atoms.push({ pos: [x, y, z], color: 0x1a7f46, radius: 0.38, species: 'Cl⁻' });
+      }
+    }
+  }
+  const centerIdx = atoms.length;
+  atoms.push({ pos: [0.5, 0.5, 0.5], color: 0xc84324, radius: 0.35, species: 'Cs⁺' });
+  for (let i = 0; i < centerIdx; i++) bonds.push([i, centerIdx]);
+  return { atoms, bonds };
+}
+
+function buildDiamond(): { atoms: CrystalAtom[]; bonds: Array<[number, number]> } {
+  const atoms: CrystalAtom[] = [];
+  const bonds: Array<[number, number]> = [];
+  // FCC lattice sites
+  const fccSites: Array<[number, number, number]> = [
+    [0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1],
+    [1, 1, 0], [1, 0, 1], [0, 1, 1], [1, 1, 1],
+    [0.5, 0.5, 0], [0.5, 0.5, 1], [0.5, 0, 0.5], [0.5, 1, 0.5], [0, 0.5, 0.5], [1, 0.5, 0.5]
+  ];
+  for (const p of fccSites) {
+    atoms.push({ pos: p, color: 0x2c2d31, radius: 0.28, species: 'C (FCC)' });
+  }
+  // 4 interior tetrahedral sites
+  const tetraSites: Array<[number, number, number]> = [
+    [0.25, 0.25, 0.25],
+    [0.75, 0.75, 0.25],
+    [0.75, 0.25, 0.75],
+    [0.25, 0.75, 0.75]
+  ];
+  for (const p of tetraSites) {
+    atoms.push({ pos: p, color: 0xc84324, radius: 0.28, species: 'C (tứ diện)' });
+  }
+  const bondDist = Math.sqrt(3) / 4;
+  for (let i = 0; i < atoms.length; i++) {
+    for (let j = i + 1; j < atoms.length; j++) {
+      const d = Math.hypot(
+        atoms[i].pos[0] - atoms[j].pos[0],
+        atoms[i].pos[1] - atoms[j].pos[1],
+        atoms[i].pos[2] - atoms[j].pos[2]
+      );
+      if (Math.abs(d - bondDist) < 0.03) bonds.push([i, j]);
+    }
+  }
+  return { atoms, bonds };
+}
+
+function buildFccMetal(): { atoms: CrystalAtom[]; bonds: Array<[number, number]> } {
+  const atoms: CrystalAtom[] = [];
+  const bonds: Array<[number, number]> = [];
+  const sites: Array<[number, number, number]> = [
+    [0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1],
+    [1, 1, 0], [1, 0, 1], [0, 1, 1], [1, 1, 1],
+    [0.5, 0.5, 0], [0.5, 0.5, 1], [0.5, 0, 0.5], [0.5, 1, 0.5], [0, 0.5, 0.5], [1, 0.5, 0.5]
+  ];
+  for (const p of sites) {
+    // Color ABC close-packed layers subtly along (x + y + z)
+    const layer = Math.round((p[0] + p[1] + p[2]) * 2) % 3;
+    const col = layer === 0 ? 0xb45309 : layer === 1 ? 0xd97706 : 0x92400e;
+    atoms.push({ pos: p, color: col, radius: 0.42, species: 'Cu' });
+  }
+  return { atoms, bonds };
+}
+
+const CRYSTALS: CrystalDef[] = [
+  {
+    id: 'nacl',
+    formula: { vi: 'NaCl', zh: 'NaCl', en: 'NaCl' },
+    cn: { vi: '6 : 6', zh: '6 : 6', en: '6 : 6' },
+    zCount: '4 NaCl',
+    sharingBreakdown: {
+      vi: [
+        { label: 'Cl⁻ ở 8 đỉnh + 6 tâm mặt', calc: '8×1/8 + 6×1/2', total: '4 Cl⁻' },
+        { label: 'Na⁺ ở 12 tâm cạnh + 1 tâm khối', calc: '12×1/4 + 1×1', total: '4 Na⁺' }
+      ],
+      zh: [
+        { label: 'Cl⁻（8 顶点 + 6 面心）', calc: '8×1/8 + 6×1/2', total: '4 Cl⁻' },
+        { label: 'Na⁺（12 棱心 + 1 体心）', calc: '12×1/4 + 1×1', total: '4 Na⁺' }
+      ],
+      en: [
+        { label: 'Cl⁻ (8 corners + 6 faces)', calc: '8×1/8 + 6×1/2', total: '4 Cl⁻' },
+        { label: 'Na⁺ (12 edges + 1 body center)', calc: '12×1/4 + 1×1', total: '4 Na⁺' }
+      ]
+    },
+    note: {
+      vi: 'Hai mạng lập phương tâm diện của Na⁺ và Cl⁻ lồng xen kẽ nhau. Mỗi ion nằm ở tâm bát diện của 6 ion trái dấu xung quanh.',
+      zh: 'Na⁺ 与 Cl⁻ 分别构成两套相互穿插的面心立方点阵，每个离子周围有 6 个异号离子形成正八面体配位。',
+      en: 'Interpenetrating FCC lattices of Na⁺ and Cl⁻; every ion sits in an octahedral coordination site (CN = 6).'
+    },
+    buildUnitCell: buildNaCl
+  },
+  {
+    id: 'cscl',
+    formula: { vi: 'CsCl', zh: 'CsCl', en: 'CsCl' },
+    cn: { vi: '8 : 8', zh: '8 : 8', en: '8 : 8' },
+    zCount: '1 CsCl',
+    sharingBreakdown: {
+      vi: [
+        { label: 'Cl⁻ ở 8 đỉnh hình lập phương', calc: '8 × 1/8', total: '1 Cl⁻' },
+        { label: 'Cs⁺ ở đúng 1 tâm khối', calc: '1 × 1', total: '1 Cs⁺' }
+      ],
+      zh: [
+        { label: 'Cl⁻（8 个顶点）', calc: '8 × 1/8', total: '1 Cl⁻' },
+        { label: 'Cs⁺（1 个体心）', calc: '1 × 1', total: '1 Cs⁺' }
+      ],
+      en: [
+        { label: 'Cl⁻ (8 cube corners)', calc: '8 × 1/8', total: '1 Cl⁻' },
+        { label: 'Cs⁺ (1 body center)', calc: '1 × 1', total: '1 Cs⁺' }
+      ]
+    },
+    note: {
+      vi: 'Vì bán kính Cs⁺ lớn, 8 ion Cl⁻ bao quanh tạo phối trí lập phương 8:8 (lưu ý: là hai mạng lập phương đơn giản lồng nhau, không phải BCC kim loại).',
+      zh: '由于 Cs⁺ 半径较大，周围可容纳 8 个 Cl⁻ 形成 8:8 立方体配位（由两套简单立方格子穿插而成）。',
+      en: 'Large Cs⁺ radius permits 8-fold cubic coordination (two interpenetrating primitive cubic lattices).'
+    },
+    buildUnitCell: buildCsCl
+  },
+  {
+    id: 'diamond',
+    formula: { vi: 'C (Kim cương)', zh: 'C (金刚石)', en: 'C (Diamond)' },
+    cn: { vi: '4 (tứ diện sp³)', zh: '4 (四面体 sp³)', en: '4 (sp³ tetrahedral)' },
+    zCount: '8 C',
+    sharingBreakdown: {
+      vi: [
+        { label: 'C khung FCC (8 đỉnh + 6 mặt)', calc: '8×1/8 + 6×1/2', total: '4 C' },
+        { label: 'C trong 4 hốc tứ diện (màu đỏ cam)', calc: '4 × 1', total: '4 C' }
+      ],
+      zh: [
+        { label: '面心立方骨架碳（8 顶点 + 6 面心）', calc: '8×1/8 + 6×1/2', total: '4 C' },
+        { label: '晶胞内部 4 个四面体空隙碳（橙红）', calc: '4 × 1', total: '4 C' }
+      ],
+      en: [
+        { label: 'FCC carbon frame (8 corners + 6 faces)', calc: '8×1/8 + 6×1/2', total: '4 C' },
+        { label: '4 interior tetrahedral carbons (vermilion)', calc: '4 × 1', total: '4 C' }
+      ]
+    },
+    note: {
+      vi: '4 nguyên tử C bên trong chiếm đúng một nửa số hốc tứ diện, mỗi C liên kết cộng hoá trị sp³ (109.5°) với 4 C lân cận tạo mạng không gian siêu cứng.',
+      zh: '晶胞内 4 个碳原子占据一半的四面体空隙，每个碳原子通过 sp³ 杂化与相邻 4 个碳形成 109.5° 共价键。',
+      en: 'Four interior carbons occupy half of the tetrahedral voids, forming an infinite sp³ covalent tetrahedral network.'
+    },
+    buildUnitCell: buildDiamond
+  },
+  {
+    id: 'fcc',
+    formula: { vi: 'Cu (FCC)', zh: 'Cu (面心立方)', en: 'Cu (FCC)' },
+    cn: { vi: '12 (ABCABC)', zh: '12 (ABCABC)', en: '12 (ABCABC)' },
+    zCount: '4 Cu',
+    sharingBreakdown: {
+      vi: [
+        { label: '8 nguyên tử ở đỉnh', calc: '8 × 1/8', total: '1 Cu' },
+        { label: '6 nguyên tử ở tâm mặt', calc: '6 × 1/2', total: '3 Cu' }
+      ],
+      zh: [
+        { label: '8 个顶点原子', calc: '8 × 1/8', total: '1 Cu' },
+        { label: '6 个面心原子', calc: '6 × 1/2', total: '3 Cu' }
+      ],
+      en: [
+        { label: '8 corner atoms', calc: '8 × 1/8', total: '1 Cu' },
+        { label: '6 face-centered atoms', calc: '6 × 1/2', total: '3 Cu' }
+      ]
+    },
+    note: {
+      vi: 'Xếp chặt lập phương tâm diện đạt độ đặc khít cực đại 74% theo thứ tự lớp ABCABC dọc đường chéo chính.',
+      zh: '面心立方最密堆积（ABCABC 循环），空间利用率高达 74%，每个原子配位数为 12。',
+      en: 'Face-centered cubic closest packing achieves the maximum 74% packing efficiency (ABCABC stacking, CN = 12).'
+    },
+    buildUnitCell: buildFccMetal
+  }
+];
+
+interface CrystalStudioProps {
+  locale: Locale;
+  strings: UiStrings;
+  presentMode: boolean;
+  overlay?: React.ReactNode;
+}
+
+export const CrystalStudio: React.FC<CrystalStudioProps> = ({
+  locale,
+  strings,
+  presentMode,
+  overlay
+}) => {
+  const [crystalId, setCrystalId] = useState<CrystalId>('nacl');
+  const [explode, setExplode] = useState<number>(0);
+  const [slice, setSlice] = useState<number>(1);
+  const [supercell, setSupercell] = useState<boolean>(false);
+  const [showBox, setShowBox] = useState<boolean>(true);
+  const [autoRotate, setAutoRotate] = useState<boolean>(false);
+  const [resetSignal, setResetSignal] = useState<number>(0);
+
+  const crystal = CRYSTALS.find((c) => c.id === crystalId) ?? CRYSTALS[0];
+  const unitData = useMemo(() => crystal.buildUnitCell(), [crystal]);
+
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const groupRef = useRef<THREE.Group | null>(null);
+  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const controlsRef = useRef<OrbitControls | null>(null);
+  const sharedGeoRef = useRef<{
+    sphere: THREE.SphereGeometry;
+    cylinder: THREE.CylinderGeometry;
+  } | null>(null);
+  const autoRotateRef = useRef(autoRotate);
+  autoRotateRef.current = autoRotate;
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const scene = new THREE.Scene();
+    const width = Math.max(container.clientWidth, 320);
+    const height = Math.max(container.clientHeight, 320);
+
+    const camera = new THREE.PerspectiveCamera(36, width / height, 0.1, 100);
+    camera.position.set(6.4, 5.0, 7.6);
+    cameraRef.current = camera;
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(width, height);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.04;
+    container.appendChild(renderer.domElement);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.minDistance = 4;
+    controls.maxDistance = 18;
+    controls.update();
+    controlsRef.current = controls;
+
+    scene.add(new THREE.HemisphereLight(0xfffdf8, 0xd8d1c2, 1.15));
+    const key = new THREE.DirectionalLight(0xfff9ee, 1.65);
+    key.position.set(6, 11, 7);
+    key.castShadow = true;
+    key.shadow.mapSize.set(1024, 1024);
+    key.shadow.radius = 4;
+    scene.add(key);
+
+    const fill = new THREE.DirectionalLight(0xe0ecff, 0.65);
+    fill.position.set(-7, 2, 4);
+    scene.add(fill);
+
+    const floorGeo = new THREE.PlaneGeometry(24, 24);
+    const floorMat = new THREE.ShadowMaterial({ opacity: 0.12, color: 0x2c2822 });
+    const floor = new THREE.Mesh(floorGeo, floorMat);
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.y = -3.2;
+    floor.receiveShadow = true;
+    scene.add(floor);
+
+    const grp = new THREE.Group();
+    scene.add(grp);
+    groupRef.current = grp;
+
+    sharedGeoRef.current = {
+      sphere: new THREE.SphereGeometry(1, 28, 20),
+      cylinder: new THREE.CylinderGeometry(0.055, 0.055, 1, 12)
+    };
+
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const w = Math.max(entry.contentRect.width, 100);
+        const h = Math.max(entry.contentRect.height, 100);
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h);
+      }
+    });
+    ro.observe(container);
+
+    let raf = 0;
+    const animate = () => {
+      raf = requestAnimationFrame(animate);
+      controls.autoRotate = autoRotateRef.current;
+      controls.autoRotateSpeed = 0.85;
+      controls.update();
+      renderer.render(scene, camera);
+    };
+    animate();
+
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+      controls.dispose();
+      renderer.dispose();
+      floorGeo.dispose();
+      floorMat.dispose();
+      sharedGeoRef.current?.sphere.dispose();
+      sharedGeoRef.current?.cylinder.dispose();
+      if (renderer.domElement.parentNode === container) {
+        container.removeChild(renderer.domElement);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (resetSignal === 0) return;
+    if (cameraRef.current && controlsRef.current) {
+      cameraRef.current.position.set(6.4, 5.0, 7.6);
+      controlsRef.current.target.set(0, 0, 0);
+      controlsRef.current.update();
+    }
+  }, [resetSignal]);
+
+  useEffect(() => {
+    const grp = groupRef.current;
+    const shared = sharedGeoRef.current;
+    if (!grp || !shared) return;
+
+    while (grp.children.length > 0) {
+      const obj = grp.children[0];
+      grp.remove(obj);
+      const geo = (obj as THREE.Mesh).geometry;
+      if (geo && geo !== shared.sphere && geo !== shared.cylinder) {
+        geo.dispose();
+      }
+      const mat = (obj as THREE.Mesh).material;
+      if (mat) {
+        if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+        else mat.dispose();
+      }
+    }
+
+    const cellSize = supercell ? 2.1 : 3.0;
+    const repeats = supercell ? [0, 1] : [0];
+    const centerOffset = supercell ? cellSize : cellSize * 0.5;
+    const up = new THREE.Vector3(0, 1, 0);
+
+    // Build deduplicated world-space atoms & bonds
+    const seen = new Map<string, { pos: THREE.Vector3; yFrac: number; color: number; radius: number }>();
+
+    for (const rx of repeats) {
+      for (const ry of repeats) {
+        for (const rz of repeats) {
+          for (const a of unitData.atoms) {
+            const fx = a.pos[0] + rx;
+            const fy = a.pos[1] + ry;
+            const fz = a.pos[2] + rz;
+            const keyStr = `${Math.round(fx * 4)}_${Math.round(fy * 4)}_${Math.round(fz * 4)}`;
+            if (seen.has(keyStr)) continue;
+
+            const yMax = supercell ? 2 : 1;
+            const yFrac = fy / yMax;
+
+            const wx = fx * cellSize - centerOffset;
+            const wy = fy * cellSize - centerOffset;
+            const wz = fz * cellSize - centerOffset;
+
+            // Explode radially + vertical layer lift!
+            const explodeScale = 1 + explode * 0.65;
+            const layerLift = explode * (yFrac - 0.5) * 1.4;
+            seen.set(keyStr, {
+              pos: new THREE.Vector3(wx * explodeScale, wy * explodeScale + layerLift, wz * explodeScale),
+              yFrac,
+              color: a.color,
+              radius: a.radius * (supercell ? 0.72 : 1)
+            });
+          }
+
+          // Render unit cell wireframe box
+          if (showBox) {
+            const boxGeo = new THREE.BoxGeometry(cellSize, cellSize, cellSize);
+            const edges = new THREE.EdgesGeometry(boxGeo);
+            const lineMat = new THREE.LineBasicMaterial({
+              color: 0x78736a,
+              transparent: true,
+              opacity: 0.55
+            });
+            const wire = new THREE.LineSegments(edges, lineMat);
+            const bx = (rx + 0.5) * cellSize - centerOffset;
+            const by = (ry + 0.5) * cellSize - centerOffset;
+            const bz = (rz + 0.5) * cellSize - centerOffset;
+            const sc = 1 + explode * 0.65;
+            wire.position.set(bx * sc, by * sc, bz * sc);
+            grp.add(wire);
+            boxGeo.dispose();
+          }
+        }
+      }
+    }
+
+    // Add spheres sharing a single GPU SphereGeometry
+    const matCache = new Map<number, THREE.MeshPhysicalMaterial>();
+    for (const item of seen.values()) {
+      if (item.yFrac > slice + 0.01) continue;
+      let mat = matCache.get(item.color);
+      if (!mat) {
+        mat = new THREE.MeshPhysicalMaterial({
+          color: item.color,
+          roughness: 0.28,
+          clearcoat: 0.42
+        });
+        matCache.set(item.color, mat);
+      }
+      const m = new THREE.Mesh(shared.sphere, mat);
+      m.position.copy(item.pos);
+      m.scale.setScalar(item.radius);
+      m.castShadow = true;
+      grp.add(m);
+    }
+
+    // Add internal bonds sharing a single GPU CylinderGeometry & material
+    if (!supercell && unitData.bonds.length > 0) {
+      const bondMat = new THREE.MeshStandardMaterial({
+        color: 0x6b665e,
+        roughness: 0.45,
+        transparent: true,
+        opacity: Math.max(0.18, 1 - explode * 0.7)
+      });
+      for (const [i, j] of unitData.bonds) {
+        const a = unitData.atoms[i];
+        const b = unitData.atoms[j];
+        if (a.pos[1] > slice + 0.01 || b.pos[1] > slice + 0.01) continue;
+        const kA = `${Math.round(a.pos[0] * 4)}_${Math.round(a.pos[1] * 4)}_${Math.round(a.pos[2] * 4)}`;
+        const kB = `${Math.round(b.pos[0] * 4)}_${Math.round(b.pos[1] * 4)}_${Math.round(b.pos[2] * 4)}`;
+        const pA = seen.get(kA)?.pos;
+        const pB = seen.get(kB)?.pos;
+        if (!pA || !pB) continue;
+
+        const dir = new THREE.Vector3().subVectors(pB, pA);
+        const len = dir.length();
+        if (len < 0.01) continue;
+        const cyl = new THREE.Mesh(shared.cylinder, bondMat);
+        cyl.position.copy(pA).addScaledVector(dir, 0.5);
+        cyl.quaternion.setFromUnitVectors(up, dir.normalize());
+        cyl.scale.set(1, len, 1);
+        grp.add(cyl);
+      }
+    }
+  }, [unitData, explode, slice, supercell, showBox]);
+
+  const crystalLabels: Record<CrystalId, string> = {
+    nacl: strings.crystalNacl,
+    cscl: strings.crystalCscl,
+    diamond: strings.crystalDiamond,
+    fcc: strings.crystalFcc
+  };
+
+  return (
+    <main className={`studio-layout ${presentMode ? 'is-presenting' : ''}`}>
+      <section className="studio-stage" aria-label={strings.crystalsTitle}>
+        <div className="viewport-canvas-region">
+          <div className="viewport-canvas-wrap" ref={containerRef} />
+
+          <div className="stage-float-tl">
+            <div className="float-formula-head">
+              <span className="stage-category">{crystal.formula[locale]}</span>
+              <span className="float-equation">
+                CN {crystal.cn[locale]} · Z = {crystal.zCount}
+              </span>
+            </div>
+          </div>
+
+          <div className="stage-float-tr" role="toolbar">
+            <button
+              type="button"
+              className={`hud-btn ${showBox ? 'is-active' : ''}`}
+              aria-pressed={showBox}
+              onClick={() => setShowBox((v) => !v)}
+            >
+              <Box size={14} aria-hidden="true" />
+              <span>{strings.unitCellBox}</span>
+            </button>
+            <button
+              type="button"
+              className={`hud-btn ${supercell ? 'is-active' : ''}`}
+              aria-pressed={supercell}
+              onClick={() => setSupercell((v) => !v)}
+            >
+              <Grid2x2 size={14} aria-hidden="true" />
+              <span>{strings.supercellLabel}</span>
+            </button>
+            <button
+              type="button"
+              className={`hud-btn ${autoRotate ? 'is-active' : ''}`}
+              aria-pressed={autoRotate}
+              onClick={() => setAutoRotate((v) => !v)}
+            >
+              <RefreshCw size={13} aria-hidden="true" />
+              <span>{strings.autoRotate}</span>
+            </button>
+            <button
+              type="button"
+              className="hud-btn"
+              aria-label={strings.resetView}
+              title={strings.resetView}
+              onClick={() => setResetSignal((n) => n + 1)}
+            >
+              <RotateCcw size={13} aria-hidden="true" />
+            </button>
+          </div>
+
+          {overlay}
+          <div className="canvas-whisper">{crystalLabels[crystal.id]}</div>
+        </div>
+
+        <div className="studio-bottom-strip crystal-controls-dock">
+          <div className="preset-row" role="group">
+            {CRYSTALS.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                className={`segment-btn ${c.id === crystal.id ? 'is-active' : ''}`}
+                onClick={() => {
+                  setCrystalId(c.id);
+                  setExplode(0);
+                  setSlice(1);
+                }}
+              >
+                {crystalLabels[c.id]}
+              </button>
+            ))}
+          </div>
+
+          <div className="crystal-sliders">
+            <label className="inline-slider">
+              <span>{strings.explodeLabel}</span>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={Math.round(explode * 100)}
+                onChange={(e) => setExplode(Number(e.target.value) / 100)}
+              />
+              <span className="mono-figure">{Math.round(explode * 100)}%</span>
+            </label>
+            <label className="inline-slider">
+              <span>{strings.sliceLabel}</span>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={Math.round(slice * 100)}
+                onChange={(e) => setSlice(Number(e.target.value) / 100)}
+              />
+              <span className="mono-figure">{Math.round(slice * 100)}%</span>
+            </label>
+          </div>
+        </div>
+      </section>
+
+      {!presentMode && (
+        <aside className="monograph-rail">
+          <div className="monograph-header">
+            <h1 className="monograph-title">{strings.crystalsTitle}</h1>
+            <p className="monograph-summary">{strings.crystalsSubtitle}</p>
+          </div>
+
+          <section className="monograph-section">
+            <h2 className="section-heading">{crystalLabels[crystal.id]}</h2>
+            <p className="body-copy">{crystal.note[locale]}</p>
+          </section>
+
+          <section className="monograph-section">
+            <h2 className="section-heading">{strings.countingHeading}</h2>
+            <div className="telemetry-list" role="table">
+              {crystal.sharingBreakdown[locale].map((row) => (
+                <div key={row.label} className="telemetry-row" role="row">
+                  <div className="telemetry-desc">
+                    <span className="telemetry-label">{row.label}</span>
+                    <span className="telemetry-note mono-figure">{row.calc}</span>
+                  </div>
+                  <span className="telemetry-val">{row.total}</span>
+                </div>
+              ))}
+              <div className="telemetry-row" role="row">
+                <span className="telemetry-label">{strings.coordinationNumber}</span>
+                <span className="telemetry-val">{crystal.cn[locale]}</span>
+              </div>
+              <div className="telemetry-row" role="row">
+                <span className="telemetry-label">{strings.formulaUnits}</span>
+                <span className="stage-indicator">{crystal.zCount}</span>
+              </div>
+            </div>
+          </section>
+        </aside>
+      )}
+    </main>
+  );
+};

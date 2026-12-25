@@ -1,0 +1,59 @@
+:root {
+  /* Daylight archival paper surfaces */
+  --bg-canvas: #f4f2ec;
+  --bg-studio-top: #f7f5f0;
+  --bg-studio-bottom: #ebe7de;
+  --bg-rail: #faf9f5;
+  --bg-recessed: #ece8df;
+  --bg-hover: #e5e0d5;
+
+  /* Crisp structural hairlines */
+  --border-subtle: #ded9cd;
+  --border-strong: #c2bba9;
+  --border-ink: #171614;
+
+  /* Ink hierarchy */
+  --text-primary: #171614;
+  --text-secondary: #4c4943;
+  --text-muted: #78736a;
+  --text-on-accent: #faf9f5;
+
+  /* Restrained Braun vermilion signal */
+  --accent: #c84324;
+  --accent-hover: #a8351a;
+  --accent-soft: rgba(200, 67, 36, 0.09);
+  --accent-border: rgba(200, 67, 36, 0.34);
+
+  /* Scientific colour encoding */
+  --orbital-pos: #2563eb;
+  --orbital-neg: #d97706;
+  --bond-forming: #0f766e;
+  --bond-breaking: #b91c1c;
+  --bond-coord: #7b3fb8;
+
+  /* Crisp native typography with full Vietnamese & English diacritic clarity */
+  --font-serif: 'Iowan Old Style', 'Palatino Linotype', Georgia, 'Times New Roman', serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', 'Helvetica Neue', sans-serif;
+  --font-mono: 'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace;
+
+  /* Type scale */
+  --text-xs: 0.75rem;
+  --text-sm: 0.84rem;
+  --text-base: 0.9375rem;
+  --text-md: 1.0625rem;
+  --text-lg: 1.38rem;
+  --text-xl: 1.65rem;
+
+  /* Tactile restrained radii */
+  --radius-xs: 2px;
+  --radius-sm: 4px;
+  --radius-round: 999px;
+
+  /* Motion */
+  --dur-micro: 120ms;
+  --dur-short: 180ms;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  /* Grounded directional shadow */
+  --shadow-subtle: 0 2px 10px rgba(23, 22, 20, 0.06);
+}
