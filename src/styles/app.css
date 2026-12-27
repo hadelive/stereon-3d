@@ -1894,10 +1894,11 @@
 
   .atom-inspector,
   .measure-chip {
-    bottom: 60px;
+    bottom: 96px;
     left: 12px;
     right: 12px;
     width: auto;
+    z-index: 7;
   }
 
   .ruler-dock {
