@@ -257,14 +257,21 @@ export const App: React.FC = () => {
       return;
     }
     const shareUrl = `${window.location.origin}${window.location.pathname}${currentSearch}`;
+    window.history.replaceState(null, '', `${window.location.pathname}${currentSearch}`);
     try {
+      if (!navigator.clipboard?.writeText) throw new Error('clipboard-unavailable');
       await navigator.clipboard.writeText(shareUrl);
       setShareToast({ text: strings.lessonLinkCopied, copied: true });
     } catch {
-      window.history.replaceState(null, '', `${window.location.pathname}${currentSearch}`);
-      setShareToast({ text: strings.lessonLinkCopied, copied: true });
+      setShareToast({
+        text:
+          locale === 'vi'
+            ? 'Không thể sao chép tự động — hãy copy URL từ thanh địa chỉ.'
+            : 'Clipboard unavailable — copy the lesson URL from the address bar.',
+        copied: false
+      });
     }
-    shareTimerRef.current = window.setTimeout(() => setShareToast(null), 2400);
+    shareTimerRef.current = window.setTimeout(() => setShareToast(null), 2800);
   };
 
   // Classroom keyboard shortcut: F toggles Classroom Presenter Mode
@@ -899,6 +906,7 @@ export const App: React.FC = () => {
                     : undefined
                 }
                 onTogglePlay={() => {
+                  cancelAnimationFrame(tweenRafRef.current);
                   clearStaleInk(true);
                   setBlockedRecoilNotice(false);
                   if (!playing && t >= 0.99) {

@@ -22,7 +22,7 @@
       ]
     },
     {
-      "source": "/sw.js",
+      "source": "/(sw\\.js|offline-manifest\\.json)",
       "headers": [
         {
           "key": "Cache-Control",

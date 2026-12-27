@@ -16,11 +16,10 @@ const MAX_FRAMES = 500;
 const MAX_ATOMS = 500;
 
 function detectUnit(text: string): ParsedEnergyToken['unit'] {
-  const lower = text.toLowerCase();
-  if (/\b(?:kj\/mol|kj)\b/.test(lower)) return 'kj';
-  if (/\b(?:kcal\/mol|kcal)\b/.test(lower)) return 'kcal';
-  if (/\bev\b/.test(lower)) return 'ev';
-  if (/\b(?:eh|hartree|au|a\.u\.)\b/.test(lower)) return 'hartree';
+  if (/(?:^|[\s(])(?:kj\/mol|kj)(?=[\s),;]|$)/i.test(text)) return 'kj';
+  if (/(?:^|[\s(])(?:kcal\/mol|kcal)(?=[\s),;]|$)/i.test(text)) return 'kcal';
+  if (/(?:^|[\s(])ev(?=[\s),;]|$)/i.test(text)) return 'ev';
+  if (/(?:^|[\s(])(?:eh|hartree|au|a\.u\.)(?=[\s),;]|$)/i.test(text)) return 'hartree';
   return 'unknown';
 }
 

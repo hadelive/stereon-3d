@@ -97,14 +97,17 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
   overlay
 }) => {
   const initialMol =
-    (initialBundled ? findBundledMolecule(initialBundled) : null) ??
-    (initialCid ? findBundledMolecule(String(initialCid)) : null) ??
+    (initialBundled ? findBundledMolecule(initialBundled, 'name') : null) ??
+    (initialCid ? findBundledMolecule(String(initialCid), 'cid') : null) ??
     BUILTIN_ETHANOL;
+  const unresolvedInitialCid =
+    initialCid !== null && !findBundledMolecule(String(initialCid), 'cid') ? initialCid : null;
 
   const [query, setQuery] = useState<string>('');
   const [queryMode, setQueryMode] = useState<QueryMode>('auto');
   const [molecule, setMolecule] = useState<ParsedMolecule>(initialMol);
-  const [loading, setLoading] = useState<boolean>(false);
+  const [activeRequestedCid, setActiveRequestedCid] = useState<number | null>(unresolvedInitialCid);
+  const [loading, setLoading] = useState<boolean>(unresolvedInitialCid !== null);
   const [error, setError] = useState<string | null>(null);
   const [pendingTrajectory, setPendingTrajectory] = useState<{ text: string; title: string } | null>(
     null
@@ -117,12 +120,20 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
   const [resetSignal, setResetSignal] = useState<number>(0);
 
   useEffect(() => {
+    if (activeRequestedCid !== null) {
+      onShareStateChange?.({
+        cid: activeRequestedCid,
+        bundled: null,
+        isLocalFile: false
+      });
+      return;
+    }
     onShareStateChange?.({
       cid: molecule.source === 'pubchem' ? (molecule.cid ?? null) : null,
       bundled: molecule.source === 'builtin' ? molecule.name.toLowerCase() : null,
       isLocalFile: molecule.source === 'file'
     });
-  }, [molecule, onShareStateChange]);
+  }, [molecule, activeRequestedCid, onShareStateChange]);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const labelLayerRef = useRef<HTMLDivElement | null>(null);
@@ -173,11 +184,12 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
     setPendingTrajectory(null);
     setSelectedIndices([]);
 
-    // 1. Check bundled offline library first (instant, zero network!)
+    // 1. Check bundled offline library first (instant, zero network; strict case-sensitive SMILES!)
     const normalized =
       effectiveMode === 'smiles' || effectiveMode === 'cid' ? clean : normalizeChemQuery(clean);
-    const bundled = findBundledMolecule(normalized);
+    const bundled = findBundledMolecule(normalized, effectiveMode);
     if (bundled) {
+      setActiveRequestedCid(null);
       setLoading(false);
       setMolecule(bundled);
       return;
@@ -190,6 +202,7 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
       const cached = await getCachedMolecule(cacheKey);
       if (reqId !== requestIdRef.current) return;
       if (cached) {
+        setActiveRequestedCid(null);
         setMolecule(cached);
         setLoading(false);
         return;
@@ -197,6 +210,7 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
 
       const mol = await fetchMoleculeFromPubChem(clean, effectiveMode, controller.signal);
       if (reqId !== requestIdRef.current) return;
+      setActiveRequestedCid(null);
       setMolecule(mol);
       setSelectedIndices([]);
       void putCachedMolecule(cacheKey, mol);
@@ -213,8 +227,8 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
 
   // Zero automatic PubChem requests on cold mount! Only fetch if explicitly deep-linked via ?cid=
   useEffect(() => {
-    if (initialCid && !findBundledMolecule(String(initialCid))) {
-      void loadByQuery(String(initialCid), 'cid');
+    if (unresolvedInitialCid !== null) {
+      void loadByQuery(String(unresolvedInitialCid), 'cid');
     }
     return () => {
       abortRef.current?.abort();
@@ -257,9 +271,11 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
           setPendingTrajectory({ text, title: baseName });
         }
         const parsed = parseXyz(text, baseName);
+        setActiveRequestedCid(null);
         setMolecule(parsed);
       } else {
         const parsed = parseSdfV2000(text, baseName, 'file');
+        setActiveRequestedCid(null);
         setMolecule(parsed);
       }
       setQuery(baseName);
@@ -917,6 +933,11 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
                 {molecule.dimension === 2 ? ' · 2D' : ''}
               </span>
             </div>
+            {presentMode && error && (
+              <div className="stage-cue-row" role="alert">
+                <span className="stage-cue-pill stage-cue-pill--blocked">{error}</span>
+              </div>
+            )}
           </div>
 
           <div className="stage-float-tr" role="toolbar">
@@ -1052,6 +1073,7 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
                 onClick={() => {
                   abortRef.current?.abort();
                   requestIdRef.current += 1;
+                  setActiveRequestedCid(null);
                   setLoading(false);
                   setError(null);
                   setPendingTrajectory(null);

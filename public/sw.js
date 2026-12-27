@@ -1,20 +1,53 @@
-const CACHE_NAME = 'stereon-3d-shell-v1';
-const SHELL_URLS = ['/', '/index.html'];
+const CACHE_PREFIX = 'stereon-3d-shell-';
+const SHELL_URLS = ['/', '/index.html', '/offline-manifest.json'];
+
+async function readManifest() {
+  const res = await fetch('/offline-manifest.json', { cache: 'no-store' });
+  if (!res.ok) {
+    throw new Error(`Offline manifest HTTP ${res.status}`);
+  }
+  const data = await res.json();
+  if (!data || !Array.isArray(data.assets) || data.assets.length === 0) {
+    throw new Error('Offline manifest missing asset list');
+  }
+  return {
+    cacheName: `${CACHE_PREFIX}${data.version || 'v1'}`,
+    assets: data.assets
+  };
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_URLS)).catch(() => undefined)
+    (async () => {
+      const { cacheName, assets } = await readManifest();
+      const cache = await caches.open(cacheName);
+      // Precache app shell + all 4 studio JS/CSS chunks atomically; let install fail if incomplete
+      await cache.addAll([...SHELL_URLS, ...assets]);
+    })()
   );
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches
-      .keys()
-      .then((keys) =>
-        Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
-      )
-      .then(() => self.clients.claim())
+    (async () => {
+      let keepCache = null;
+      try {
+        const manifest = await readManifest();
+        keepCache = manifest.cacheName;
+      } catch {
+        // Offline activate: keep the newest existing stereon cache
+      }
+      const keys = await caches.keys();
+      const stereonKeys = keys.filter((k) => k.startsWith(CACHE_PREFIX));
+      if (!keepCache && stereonKeys.length > 0) {
+        keepCache = stereonKeys[stereonKeys.length - 1];
+      }
+      // Only remove stale Stereon caches — never touch unrelated caches on the same origin
+      await Promise.all(
+        stereonKeys.filter((k) => k !== keepCache).map((k) => caches.delete(k))
+      );
+      await self.clients.claim();
+    })()
   );
 });
 
@@ -23,37 +56,20 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
 
   const url = new URL(req.url);
-  // Only cache same-origin app assets; never intercept external PubChem API requests
   if (url.origin !== self.location.origin) return;
 
-  // Navigation requests: network-first with cached shell fallback so warmed lessons work offline
   if (req.mode === 'navigate') {
     event.respondWith(
-      fetch(req)
-        .then((res) => {
-          if (res.ok) {
-            const copy = res.clone();
-            caches.open(CACHE_NAME).then((c) => c.put('/index.html', copy)).catch(() => undefined);
-          }
-          return res;
-        })
-        .catch(() => caches.match('/index.html').then((r) => r || caches.match('/')))
+      fetch(req).catch(() => caches.match('/index.html').then((r) => r || caches.match('/')))
     );
     return;
   }
 
-  // Immutable Vite build chunks (/assets/*): cache-first, populate cache on miss
   if (url.pathname.startsWith('/assets/')) {
     event.respondWith(
       caches.match(req).then((cached) => {
         if (cached) return cached;
-        return fetch(req).then((res) => {
-          if (res.ok) {
-            const copy = res.clone();
-            caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => undefined);
-          }
-          return res;
-        });
+        return fetch(req);
       })
     );
   }

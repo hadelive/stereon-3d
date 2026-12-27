@@ -301,20 +301,46 @@ export const BUNDLED_MOLECULES: readonly ParsedMolecule[] = [
   buildAmmonia()
 ];
 
-const BUNDLED_BY_KEY = new Map<string, ParsedMolecule>();
+const BUNDLED_BY_NAME = new Map<string, ParsedMolecule>();
 for (const mol of BUNDLED_MOLECULES) {
-  BUNDLED_BY_KEY.set(mol.name.toLowerCase(), mol);
-  if (mol.iupacName) BUNDLED_BY_KEY.set(mol.iupacName.toLowerCase(), mol);
-  if (mol.cid !== undefined) BUNDLED_BY_KEY.set(String(mol.cid), mol);
+  BUNDLED_BY_NAME.set(mol.name.toLowerCase(), mol);
+  if (mol.iupacName) BUNDLED_BY_NAME.set(mol.iupacName.toLowerCase(), mol);
+  if (mol.cid !== undefined) BUNDLED_BY_NAME.set(String(mol.cid), mol);
 }
-// Extra common aliases & SMILES for instant zero-network hits
-BUNDLED_BY_KEY.set('cco', BUILTIN_ETHANOL);
-BUNDLED_BY_KEY.set('c1ccccc1', BUNDLED_BY_KEY.get('benzene')!);
-BUNDLED_BY_KEY.set('o', BUNDLED_BY_KEY.get('water')!);
-BUNDLED_BY_KEY.set('h2o', BUNDLED_BY_KEY.get('water')!);
-BUNDLED_BY_KEY.set('nh3', BUNDLED_BY_KEY.get('ammonia')!);
-BUNDLED_BY_KEY.set('ch4', BUNDLED_BY_KEY.get('methane')!);
 
-export function findBundledMolecule(normalizedQuery: string): ParsedMolecule | null {
-  return BUNDLED_BY_KEY.get(normalizedQuery.trim().toLowerCase()) ?? null;
+// Strict case-sensitive SMILES lookup (e.g. 'c1ccccc1' Benzene != 'C1CCCCC1' Cyclohexane!)
+const BUNDLED_BY_EXACT_SMILES = new Map<string, ParsedMolecule>([
+  ['CCO', BUILTIN_ETHANOL],
+  ['c1ccccc1', BUNDLED_BY_NAME.get('benzene')!],
+  ['C1CCCCC1', BUNDLED_BY_NAME.get('cyclohexane')!],
+  ['CC(=O)O', BUNDLED_BY_NAME.get('acetic acid')!],
+  ['NC(=O)N', BUNDLED_BY_NAME.get('urea')!],
+  ['O', BUNDLED_BY_NAME.get('water')!],
+  ['C', BUNDLED_BY_NAME.get('methane')!],
+  ['N', BUNDLED_BY_NAME.get('ammonia')!]
+]);
+
+const BUNDLED_BY_FORMULA = new Map<string, ParsedMolecule>([
+  ['h2o', BUNDLED_BY_NAME.get('water')!],
+  ['nh3', BUNDLED_BY_NAME.get('ammonia')!],
+  ['ch4', BUNDLED_BY_NAME.get('methane')!]
+]);
+
+export function findBundledMolecule(
+  rawQuery: string,
+  mode: 'auto' | 'name' | 'smiles' | 'cid' = 'auto'
+): ParsedMolecule | null {
+  const trimmed = rawQuery.trim();
+  if (!trimmed) return null;
+  if (mode === 'smiles') {
+    return BUNDLED_BY_EXACT_SMILES.get(trimmed) ?? null;
+  }
+  if (mode === 'cid') {
+    return /^\d+$/.test(trimmed) ? (BUNDLED_BY_NAME.get(trimmed) ?? null) : null;
+  }
+  // Exact SMILES match takes priority in auto mode so case-sensitive SMILES never collides with lowercased names
+  const exactSmiles = BUNDLED_BY_EXACT_SMILES.get(trimmed);
+  if (exactSmiles) return exactSmiles;
+  const lower = trimmed.toLowerCase();
+  return BUNDLED_BY_NAME.get(lower) ?? BUNDLED_BY_FORMULA.get(lower) ?? null;
 }

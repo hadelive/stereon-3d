@@ -362,6 +362,15 @@ describe('IRC multi-frame XYZ & Molecule Explorer parser integrity', () => {
     expect(rxn.atoms[0].element).toBe('Pt');
     expect(rxn.atoms[1].element).toBe('Fe');
 
+    const auXyz = [
+      '2', 'Energy = -7.400000 a.u.', 'Pt 0 0 0', 'Fe 2.1 0 0',
+      '2', 'Energy = -7.390000 a.u.', 'Pt 0 0 0', 'Fe 2.4 0 0',
+      '2', 'Energy = -7.410000 a.u.', 'Pt 0 0 0', 'Fe 2.9 0 0'
+    ].join('\n');
+    const rxnAu = parseMultiFrameXyzTrajectory(auXyz, 'AU');
+    expect(rxnAu.energy.hasData).toBe(true);
+    expect(rxnAu.energy.ea).toBeCloseTo(26.3, 0);
+
     // Unitless decimals and unitless ORCA lines MUST NOT fabricate kJ/mol
     const unitlessDecimals = [
       '2', '0.0', 'H 0 0 0', 'H 0.74 0 0',
@@ -587,7 +596,11 @@ describe('IRC multi-frame XYZ & Molecule Explorer parser integrity', () => {
     expect(adam!.formula).toBe('C₁₀H₁₆');
     expect(adam!.atoms.length).toBe(26);
     expect(adam!.bonds.length).toBe(28);
-    expect(findBundledMolecule('CCO')?.name).toBe('Ethanol');
+    expect(findBundledMolecule('CCO', 'smiles')?.name).toBe('Ethanol');
+    expect(findBundledMolecule('c1ccccc1', 'smiles')?.name).toBe('Benzene');
+    expect(findBundledMolecule('C1CCCCC1', 'smiles')?.name).toBe('Cyclohexane');
+    expect(findBundledMolecule('C1CCCCC1', 'auto')?.formula).toBe('C₆H₁₂');
+    expect(findBundledMolecule('cco', 'smiles')).toBeNull();
     expect(buildCacheKey('c1ccccc1', 'smiles')).not.toBe(buildCacheKey('C1CCCCC1', 'smiles'));
   });
 
