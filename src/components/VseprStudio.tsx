@@ -345,7 +345,7 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
     let raf = 0;
     const animate = () => {
       raf = requestAnimationFrame(animate);
-      if (contextLostRef.current) return;
+      if (contextLostRef.current || document.hidden) return;
       const tgt = targetRef.current;
       const prefersReduced =
         typeof window !== 'undefined' &&

@@ -963,7 +963,7 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
 
     const animate = () => {
       rafId = requestAnimationFrame(animate);
-      if (contextLostRef.current) return;
+      if (contextLostRef.current || document.hidden) return;
 
       const isDraggingReaction = dragStateRef.current.phase !== 'idle';
       const isDrawing = stateRef.current.drawingActive;

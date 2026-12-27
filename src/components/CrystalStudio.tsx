@@ -382,7 +382,7 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
     let raf = 0;
     const animate = () => {
       raf = requestAnimationFrame(animate);
-      if (contextLostRef.current) return;
+      if (contextLostRef.current || document.hidden) return;
       controls.enabled = !drawingActiveRef.current;
       if (!drawingActiveRef.current) {
         controls.autoRotate = autoRotateRef.current;
@@ -551,15 +551,19 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
         transparent: true,
         opacity: cageActive ? 0.94 : Math.max(0.18, 1 - effectiveExplode * 0.7)
       });
-      const fadedBondMat = new THREE.MeshStandardMaterial({
-        color: 0xa39d93,
-        roughness: 0.55,
-        transparent: true,
-        opacity: 0.16,
-        depthWrite: false
-      });
+      const fadedBondMat = cageActive
+        ? new THREE.MeshStandardMaterial({
+            color: 0xa39d93,
+            roughness: 0.55,
+            transparent: true,
+            opacity: 0.16,
+            depthWrite: false
+          })
+        : null;
       const seenBonds = new Set<string>();
       const bondScaleR = effectiveSupercell ? 0.72 : 1;
+      let usedBondMat = false;
+      let usedFadedBondMat = false;
 
       for (const rx of repeats) {
         for (const ry of repeats) {
@@ -583,7 +587,10 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
               if (len < 0.01) continue;
               const pairKey = i < j ? `${i}-${j}` : `${j}-${i}`;
               const isCageBond = !cageActive || ADAMANTANE_BOND_SET.has(pairKey);
-              const cyl = new THREE.Mesh(shared.cylinder, isCageBond ? bondMat : fadedBondMat);
+              const chosenMat = isCageBond || !fadedBondMat ? bondMat : fadedBondMat;
+              if (chosenMat === bondMat) usedBondMat = true;
+              else usedFadedBondMat = true;
+              const cyl = new THREE.Mesh(shared.cylinder, chosenMat);
               cyl.position.copy(itemA.pos).addScaledVector(dir, 0.5);
               cyl.quaternion.setFromUnitVectors(up, dir.normalize());
               const radiusScale = cageActive && isCageBond ? 1.25 : bondScaleR;
@@ -593,6 +600,8 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
           }
         }
       }
+      if (!usedBondMat) bondMat.dispose();
+      if (fadedBondMat && !usedFadedBondMat) fadedBondMat.dispose();
     }
   }, [crystal.id, unitData, effectiveExplode, effectiveSlice, effectiveSupercell, showBox, cageActive]);
 

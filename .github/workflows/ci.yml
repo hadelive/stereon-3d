@@ -33,3 +33,7 @@ jobs:
             console.log("Initial JS total:", (total / 1024).toFixed(1), "KB gzip");
             if (total > 250 * 1024) process.exit(1);
           '
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Run Playwright E2E regression suite
+        run: npm run test:e2e

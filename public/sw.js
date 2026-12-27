@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'stereon-3d-shell-';
-const SHELL_URLS = ['/', '/index.html', '/offline-manifest.json'];
+const SHELL_URLS = ['/', '/index.html', '/favicon.svg', '/offline-manifest.json'];
 
 async function readManifest() {
   const res = await fetch('/offline-manifest.json', { cache: 'no-store' });
@@ -60,14 +60,16 @@ self.addEventListener('fetch', (event) => {
 
   if (req.mode === 'navigate') {
     event.respondWith(
-      fetch(req).catch(() => caches.match('/index.html').then((r) => r || caches.match('/')))
+      fetch(req).catch(() =>
+        caches.match('/index.html').then((r) => r || caches.match('/'))
+      )
     );
     return;
   }
 
-  if (url.pathname.startsWith('/assets/')) {
+  if (url.pathname.startsWith('/assets/') || url.pathname === '/favicon.svg') {
     event.respondWith(
-      caches.match(req).then((cached) => {
+      caches.match(url.pathname).then((cached) => {
         if (cached) return cached;
         return fetch(req);
       })

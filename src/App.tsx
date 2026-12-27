@@ -183,6 +183,22 @@ export const App: React.FC = () => {
 
   const displayEquation = localized.equation ?? reaction.equation;
 
+  const activeStageIndex = useMemo(() => {
+    let bestIdx = 0;
+    let bestDist = Infinity;
+    reaction.stages.forEach((st, idx) => {
+      const d = Math.abs(st.t - t);
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = idx;
+      }
+    });
+    return bestIdx;
+  }, [reaction.stages, t]);
+
+  const activeStageAnnouncement =
+    localized.stageNames[activeStageIndex] ?? reaction.stages[activeStageIndex]?.shortName ?? '';
+
   const presenterDihedral = useMemo(() => {
     if (!presentMode) return null;
     const dReadout = reaction.readouts.find((r) => r.kind === 'dihedral' && r.atomIds.length === 4);
@@ -274,19 +290,49 @@ export const App: React.FC = () => {
     shareTimerRef.current = window.setTimeout(() => setShareToast(null), 2800);
   };
 
-  // Classroom keyboard shortcut: F toggles Classroom Presenter Mode
+  // Classroom keyboard shortcuts: F toggles Presenter Mode, Escape exits Draw/Inspector/Presenter, Space toggles Play
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      const el = e.target as HTMLElement | null;
+      if (
+        el instanceof HTMLInputElement ||
+        el instanceof HTMLTextAreaElement ||
+        el instanceof HTMLSelectElement ||
+        el?.isContentEditable
+      ) {
+        return;
+      }
       if (e.key.toLowerCase() === 'f') {
         setPresentMode((p) => !p);
-      } else if (e.key === 'Escape' && drawMode) {
-        setDrawMode(false);
+      } else if (e.key === 'Escape') {
+        if (drawMode) {
+          setDrawMode(false);
+        } else if (selectedAtomId) {
+          setSelectedAtomId(null);
+        } else if (presentMode) {
+          setPresentMode(false);
+        }
+      } else if (
+        e.code === 'Space' &&
+        studioMode === 'reactions' &&
+        !(el instanceof HTMLButtonElement) &&
+        el?.getAttribute('role') !== 'slider'
+      ) {
+        e.preventDefault();
+        cancelAnimationFrame(tweenRafRef.current);
+        clearStaleInk(true);
+        setBlockedRecoilNotice(false);
+        setPlaying((p) => {
+          if (!p) {
+            setT((cur) => (cur >= 0.99 ? 0 : cur));
+          }
+          return !p;
+        });
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [drawMode]);
+  }, [drawMode, selectedAtomId, presentMode, studioMode]);
 
   // Forward reaction playback stops cleanly at product (t = 1) rather than implying reversibility
   useEffect(() => {
@@ -650,6 +696,12 @@ export const App: React.FC = () => {
         <div className="share-toast" role="status" aria-live="polite">
           {shareToast.text}
         </div>
+      )}
+
+      {studioMode === 'reactions' && (
+        <span className="sr-only" role="status" aria-live="polite">
+          {localized.shortTitle}: {activeStageAnnouncement}
+        </span>
       )}
 
       <StudioErrorBoundary locale={locale} resetKey={`${studioMode}-${reaction.id}`}>

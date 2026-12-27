@@ -446,7 +446,7 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
 
     const animate = () => {
       raf = requestAnimationFrame(animate);
-      if (contextLostRef.current) return;
+      if (contextLostRef.current || document.hidden) return;
       controls.enabled = !drawingActiveRef.current;
       if (!drawingActiveRef.current) {
         controls.autoRotate = stateRef.current.autoRotate;
