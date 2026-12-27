@@ -56,6 +56,11 @@
   display: flex;
   align-items: stretch;
   gap: 4px;
+  min-width: 0;
+}
+
+.studio-switcher::-webkit-scrollbar {
+  display: none;
 }
 
 .masthead-actions {
@@ -185,7 +190,7 @@
   position: absolute;
   top: 16px;
   left: 20px;
-  right: 420px;
+  right: 480px;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -276,7 +281,11 @@
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-subtle);
-  z-index: 5;
+  z-index: 6;
+}
+
+.stage-float-tr::-webkit-scrollbar {
+  display: none;
 }
 
 .stage-category {
@@ -1703,13 +1712,94 @@
   }
 }
 
-/* Responsive layout */
-@media (max-width: 1080px) {
+/* Responsive layout: small laptop (<= 1320px), tablet (<= 960px), mobile (<= 640px) */
+@media (max-width: 1320px) {
+  .masthead {
+    padding: 0 16px;
+    gap: 12px;
+  }
+
+  .masthead-left {
+    gap: 16px;
+  }
+
+  .index-link {
+    padding: 0 8px;
+  }
+
+  .studio-layout {
+    grid-template-columns: minmax(0, 1fr) minmax(308px, 344px);
+  }
+
+  .stage-float-tl {
+    top: 12px;
+    left: 16px;
+    right: 16px;
+  }
+
+  .stage-float-tr {
+    top: auto;
+    bottom: 12px;
+    right: 16px;
+    left: auto;
+    max-width: calc(100% - 32px);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .scale-bar {
+    bottom: 60px;
+    right: 16px;
+  }
+
+  .bond-key {
+    bottom: 60px;
+    left: 16px;
+    right: auto;
+  }
+
+  .canvas-whisper {
+    display: none;
+  }
+
+  .atom-inspector,
+  .measure-chip {
+    bottom: 60px;
+    left: 16px;
+  }
+}
+
+@media (max-width: 960px) {
   .masthead {
     height: auto;
-    padding: 12px 16px;
-    flex-direction: column;
+    padding: 8px 16px 0;
+    flex-wrap: wrap;
+    align-items: center;
     gap: 8px;
+  }
+
+  .masthead-left {
+    display: contents;
+  }
+
+  .wordmark {
+    order: 1;
+  }
+
+  .masthead-actions {
+    order: 2;
+    margin-left: auto;
+  }
+
+  .studio-switcher {
+    order: 3;
+    flex: 1 0 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+    border-top: 1px solid var(--border-subtle);
+    margin: 0 -16px;
+    padding: 0 12px;
+    min-height: 40px;
   }
 
   .studio-layout {
@@ -1722,20 +1812,8 @@
     border-bottom: 1px solid var(--border-subtle);
   }
 
-  .stage-float-tl {
-    right: 16px;
-    left: 16px;
-    top: 12px;
-  }
-
-  .stage-float-tr {
-    top: auto;
-    bottom: 44px;
-    right: 16px;
-  }
-
   .viewport-canvas-region {
-    min-height: 400px;
+    min-height: 440px;
   }
 
   .monograph-rail {
@@ -1746,5 +1824,110 @@
 
   .crystal-sliders {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 640px) {
+  .masthead {
+    padding: 8px 12px 0;
+    gap: 4px;
+  }
+
+  .masthead-actions {
+    gap: 4px;
+  }
+
+  .lang-switch {
+    padding-right: 4px;
+    margin-right: 0;
+  }
+
+  .studio-switcher {
+    margin: 0 -12px;
+    padding: 0 8px;
+  }
+
+  .hud-btn,
+  .float-tab,
+  .lang-btn,
+  .mini-chip,
+  .segment-btn {
+    height: 36px;
+  }
+
+  .viewport-canvas-region {
+    min-height: 420px;
+  }
+
+  .stage-float-tl {
+    top: 8px;
+    left: 12px;
+    right: 12px;
+    gap: 4px;
+  }
+
+  .float-equation {
+    white-space: normal;
+    line-height: 1.35;
+    padding-left: 0;
+  }
+
+  .stage-float-tr {
+    bottom: 8px;
+    left: 12px;
+    right: 12px;
+    max-width: calc(100% - 24px);
+    width: auto;
+    justify-content: flex-start;
+  }
+
+  .scale-bar {
+    bottom: 60px;
+    right: 12px;
+  }
+
+  .bond-key {
+    bottom: 60px;
+    left: 12px;
+    gap: 12px;
+  }
+
+  .atom-inspector,
+  .measure-chip {
+    bottom: 60px;
+    left: 12px;
+    right: 12px;
+    width: auto;
+  }
+
+  .ruler-dock {
+    padding: 12px;
+    gap: 12px;
+  }
+
+  .ruler-stages {
+    height: 24px;
+  }
+
+  .ruler-stage-mark {
+    min-height: 24px;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .ruler-coord-label {
+    display: none;
+  }
+
+  .ruler-readout {
+    min-width: 44px;
+  }
+
+  .studio-bottom-strip {
+    padding: 12px;
+  }
+
+  .monograph-rail {
+    padding: 16px 12px;
   }
 }
