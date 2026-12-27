@@ -636,10 +636,19 @@ export async function fetchMoleculeFromPubChem(
       } catch {
         throw new LookupError('invalid-response');
       }
-      // Best-effort metadata fetch (never fails a valid structure)
+      // Preserve known PubChem CID independently of optional metadata (from CID request or SDF line 1)
+      if (cand.kind === 'cid' && /^\d+$/.test(cand.value)) {
+        parsed.cid = Number(cand.value);
+      } else {
+        const headerCid = matchedText.replace(/\r\n/g, '\n').split('\n')[0]?.trim() ?? '';
+        if (/^\d+$/.test(headerCid) && Number(headerCid) > 0) {
+          parsed.cid = Number(headerCid);
+        }
+      }
+      // Best-effort metadata fetch (never fails a valid structure or strips known CID)
       const meta = await fetchPubChemMetadata(cand, signal);
       if (meta) {
-        parsed.cid = meta.cid;
+        if (meta.cid !== undefined) parsed.cid = meta.cid;
         if (meta.molecularWeight) parsed.molecularWeight = meta.molecularWeight;
         if (meta.iupacName) parsed.iupacName = meta.iupacName;
       }

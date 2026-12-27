@@ -153,10 +153,22 @@ test.describe('Stereon 3D v1.0 Production E2E Suite', () => {
     await expect(page.locator('.float-equation')).toContainText('C₆H₆');
     expect(pubchemRequests.length).toBe(0);
 
-    // Mock 503 outage on deep-linked ?cid=2519 in Presenter Mode: URL keeps cid=2519 and shows error
-    await page.route('https://pubchem.ncbi.nlm.nih.gov/**', (route) =>
-      route.fulfill({ status: 503, body: 'Service Unavailable' })
-    );
+    // Partial-success PubChem (CO2 SDF 200 + metadata 503): preserves ?cid=280 in lesson URL!
+    const co2Sdf = `280\n  PubChem         3D\n\n  3  2  0  0  0  0  0  0  0  0999 V2000\n    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n    1.1600    0.0000    0.0000 O   0  0  0  0  0  0  0  0  0  0  0  0\n   -1.1600    0.0000    0.0000 O   0  0  0  0  0  0  0  0  0  0  0  0\n  1  2  2  0  0  0  0\n  1  3  2  0  0  0  0\nM  END\n`;
+    await page.route('https://pubchem.ncbi.nlm.nih.gov/**', (route) => {
+      const url = route.request().url();
+      if (url.includes('/cid/280/SDF')) {
+        return route.fulfill({ status: 200, body: co2Sdf });
+      }
+      return route.fulfill({ status: 503, body: 'Service Unavailable' });
+    });
+    await page.goto('/?mode=explore&cid=280&lang=en&view=present');
+    await expect(page.locator('.float-equation')).toContainText('CO₂');
+    await page.waitForTimeout(300);
+    expect(page.url()).toContain('cid=280');
+    expect(page.url()).not.toContain('mol=ethanol');
+
+    // Full 503 outage on deep-linked ?cid=2519 in Presenter Mode: URL keeps cid=2519 and shows error
     await page.goto('/?mode=explore&cid=2519&lang=en&view=present');
     await expect(page.locator('.stage-cue-pill--blocked')).toContainText('temporarily unavailable');
     await page.waitForTimeout(300);
@@ -173,21 +185,22 @@ test.describe('Stereon 3D v1.0 Production E2E Suite', () => {
     context
   }) => {
     const errors = trackRuntimeErrors(page);
+    // Seed a stale Stereon cache AND an unrelated origin cache before SW activates
     await page.goto('/?mode=reactions&lang=vi');
+    await page.evaluate(async () => {
+      await caches.open('stereon-3d-shell-stale');
+      await caches.open('unrelated-origin-cache');
+    });
 
-    // Wait for SW registration, active controller, and offline-manifest precache verification
+    // Wait for SW registration, active controller, and verified current-release cache
     await page.waitForFunction(async () => {
       if (!('serviceWorker' in navigator)) return false;
       const reg = await navigator.serviceWorker.ready;
       if (!reg.active || !navigator.serviceWorker.controller) return false;
-      const manifestRes = await caches.match('/offline-manifest.json');
-      if (!manifestRes) return false;
-      const data = await manifestRes.json();
-      const hits = await Promise.all(
-        ['/index.html', ...data.assets].map((u: string) => caches.match(u))
-      );
-      return hits.every(Boolean);
+      return (window as unknown as { __STEREON_OFFLINE_READY__?: boolean }).__STEREON_OFFLINE_READY__ === true;
     });
+    const cacheKeys = await page.evaluate(() => caches.keys());
+    expect(cacheKeys).toContain('unrelated-origin-cache');
 
     // Disconnect network completely and reload
     await context.setOffline(true);
@@ -214,10 +227,27 @@ test.describe('Stereon 3D v1.0 Production E2E Suite', () => {
     expect(errors).toEqual([]);
   });
 
-  test('All 4 studios survive forced WebGL context loss and restoration while preserving lesson state', async ({
+  test('All 4 studios survive real WEBGL_lose_context loss and restoration while preserving lesson state', async ({
     page
   }) => {
     const errors = trackRuntimeErrors(page);
+    await page.addInitScript(() => {
+      const origGetContext = HTMLCanvasElement.prototype.getContext;
+      (window as unknown as { __STEREON_GLS__?: WebGLRenderingContext[] }).__STEREON_GLS__ = [];
+      HTMLCanvasElement.prototype.getContext = function (
+        type: string,
+        ...rest: unknown[]
+      ) {
+        const ctx = (origGetContext as (...a: unknown[]) => unknown).call(this, type, ...rest);
+        if (ctx && (type === 'webgl2' || type === 'webgl' || type === 'experimental-webgl')) {
+          (window as unknown as { __STEREON_GLS__: WebGLRenderingContext[] }).__STEREON_GLS__.push(
+            ctx as WebGLRenderingContext
+          );
+        }
+        return ctx;
+      } as typeof HTMLCanvasElement.prototype.getContext;
+    });
+
     const routes = [
       { url: '/?mode=reactions&rxn=sn2-walden&t=0.500&lang=en', checkSel: '.ruler-coord-val', expected: '50%' },
       { url: '/?mode=vsepr&s=2&d=0&e=2&lang=en', checkSel: '.stage-category', expected: 'AX₂E₂' },
@@ -230,20 +260,30 @@ test.describe('Stereon 3D v1.0 Production E2E Suite', () => {
       await expect(page.locator(item.checkSel)).toContainText(item.expected);
       await expect(page.locator('.viewport-canvas-wrap canvas')).toHaveCount(1);
 
-      // Dispatch webglcontextlost and verify recovery banner appears & preserves lesson state
-      await page.evaluate(() => {
+      const usedRealExt = await page.evaluate(() => {
+        const gls = (window as unknown as { __STEREON_GLS__?: WebGLRenderingContext[] }).__STEREON_GLS__ ?? [];
+        const gl = gls[gls.length - 1];
+        const ext = gl?.getExtension('WEBGL_lose_context');
+        if (ext) {
+          (window as unknown as { __ACTIVE_LOSE_EXT__?: WEBGL_lose_context }).__ACTIVE_LOSE_EXT__ = ext;
+          ext.loseContext();
+          return true;
+        }
         const canvas = document.querySelector('.viewport-canvas-wrap canvas');
-        if (!canvas) throw new Error('Canvas missing');
-        canvas.dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
+        canvas?.dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
+        return false;
       });
       await expect(page.locator('.webgl-recovery-banner')).toBeVisible();
 
-      // Dispatch webglcontextrestored and verify studio resumes with exact lesson intact
-      await page.evaluate(() => {
-        const canvas = document.querySelector('.viewport-canvas-wrap canvas');
-        if (!canvas) throw new Error('Canvas missing');
-        canvas.dispatchEvent(new Event('webglcontextrestored'));
-      });
+      await page.evaluate((realExt) => {
+        const ext = (window as unknown as { __ACTIVE_LOSE_EXT__?: WEBGL_lose_context }).__ACTIVE_LOSE_EXT__;
+        if (realExt && ext) {
+          ext.restoreContext();
+        } else {
+          const canvas = document.querySelector('.viewport-canvas-wrap canvas');
+          canvas?.dispatchEvent(new Event('webglcontextrestored'));
+        }
+      }, usedRealExt);
       await expect(page.locator('.webgl-recovery-banner')).toHaveCount(0);
       await expect(page.locator(item.checkSel)).toContainText(item.expected);
     }

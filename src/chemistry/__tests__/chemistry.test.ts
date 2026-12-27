@@ -636,6 +636,19 @@ describe('IRC multi-frame XYZ & Molecule Explorer parser integrity', () => {
         code: 'invalid-response'
       });
 
+      // Partial-success PubChem (structure 200 + metadata 503) MUST preserve CID!
+      const co2Sdf = `280\n  PubChem         3D\n\n  3  2  0  0  0  0  0  0  0  0999 V2000\n    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n    1.1600    0.0000    0.0000 O   0  0  0  0  0  0  0  0  0  0  0  0\n   -1.1600    0.0000    0.0000 O   0  0  0  0  0  0  0  0  0  0  0  0\n  1  2  2  0  0  0  0\n  1  3  2  0  0  0  0\nM  END\n`;
+      globalThis.fetch = vi.fn(async (url: RequestInfo | URL) => {
+        const u = String(url);
+        if (u.includes('/property/')) return new Response('Unavailable', { status: 503 });
+        return new Response(co2Sdf, { status: 200 });
+      }) as unknown as typeof fetch;
+      const co2ByCid = await fetchMoleculeFromPubChem('280', 'cid');
+      expect(co2ByCid.cid).toBe(280);
+      expect(co2ByCid.formula).toBe('CO₂');
+      const co2ByName = await fetchMoleculeFromPubChem('carbon dioxide', 'name');
+      expect(co2ByName.cid).toBe(280);
+
       const mockPost = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response('Unavailable', { status: 503 }));
       globalThis.fetch = mockPost as unknown as typeof fetch;
       await expect(fetchMoleculeFromPubChem('C#N', 'smiles')).rejects.toMatchObject({

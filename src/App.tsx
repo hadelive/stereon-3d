@@ -141,7 +141,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     const onOfflineReady = () => setOfflineReady(true);
     window.addEventListener('stereon:offline-ready', onOfflineReady);
-    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && navigator.serviceWorker.controller) {
+    if (window.__STEREON_OFFLINE_READY__ === true) {
       setOfflineReady(true);
     }
     return () => {
@@ -813,6 +813,8 @@ export const App: React.FC = () => {
                             type="button"
                             className="stage-cue-btn"
                             onClick={() => {
+                              cancelAnimationFrame(tweenRafRef.current);
+                              setPlaying(false);
                               setBlockedRecoilNotice(false);
                               setT(0);
                             }}
