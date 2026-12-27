@@ -4,9 +4,12 @@ import { Trash2 } from 'lucide-react';
 interface AnnotationOverlayProps {
   active: boolean;
   hint: string;
+  canvasLabel: string;
   clearLabel: string;
+  clearedNotice?: string | null;
   clearSignal: number;
   onClear: () => void;
+  onInkChange?: (hasInk: boolean) => void;
 }
 
 type NormPoint = { nx: number; ny: number };
@@ -19,13 +22,18 @@ type NormPoint = { nx: number; ny: number };
 export const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
   active,
   hint,
+  canvasLabel,
   clearLabel,
+  clearedNotice,
   clearSignal,
-  onClear
+  onClear,
+  onInkChange
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const strokesRef = useRef<NormPoint[][]>([]);
   const activePointerIdRef = useRef<number | null>(null);
+  const onInkChangeRef = useRef(onInkChange);
+  onInkChangeRef.current = onInkChange;
 
   const redrawAll = useCallback(() => {
     const canvas = canvasRef.current;
@@ -81,8 +89,25 @@ export const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
 
   useEffect(() => {
     strokesRef.current = [];
+    activePointerIdRef.current = null;
     redrawAll();
+    onInkChangeRef.current?.(false);
   }, [clearSignal, redrawAll]);
+
+  useEffect(() => {
+    if (!active && activePointerIdRef.current !== null) {
+      const canvas = canvasRef.current;
+      const pid = activePointerIdRef.current;
+      activePointerIdRef.current = null;
+      if (canvas && canvas.hasPointerCapture(pid)) {
+        try {
+          canvas.releasePointerCapture(pid);
+        } catch {
+          // Ignore already-released pointer captures
+        }
+      }
+    }
+  }, [active]);
 
   const getNormPt = (e: React.PointerEvent<HTMLCanvasElement>): NormPoint => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -97,6 +122,13 @@ export const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
   const endStroke = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (activePointerIdRef.current !== e.pointerId) return;
     activePointerIdRef.current = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        // Ignore already-released capture
+      }
+    }
   };
 
   return (
@@ -104,11 +136,13 @@ export const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
       <canvas
         ref={canvasRef}
         className={`annotation-canvas ${active ? 'is-drawing' : ''}`}
+        aria-label={canvasLabel}
         onPointerDown={(e) => {
           if (!active || activePointerIdRef.current !== null) return;
           activePointerIdRef.current = e.pointerId;
           e.currentTarget.setPointerCapture(e.pointerId);
           strokesRef.current.push([getNormPt(e)]);
+          onInkChangeRef.current?.(true);
         }}
         onPointerMove={(e) => {
           if (!active || activePointerIdRef.current !== e.pointerId) return;
@@ -135,6 +169,7 @@ export const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
         }}
         onPointerUp={endStroke}
         onPointerCancel={endStroke}
+        onLostPointerCapture={endStroke}
       />
 
       {active && (
@@ -144,6 +179,12 @@ export const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
             <Trash2 size={13} aria-hidden="true" />
             <span>{clearLabel}</span>
           </button>
+        </div>
+      )}
+
+      {!active && clearedNotice && (
+        <div className="annotation-cleared-toast" role="status" aria-live="polite">
+          {clearedNotice}
         </div>
       )}
     </>

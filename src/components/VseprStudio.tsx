@@ -83,6 +83,8 @@ interface VseprStudioProps {
   locale: Locale;
   strings: UiStrings;
   presentMode: boolean;
+  drawingActive?: boolean;
+  onViewportChange?: () => void;
   overlay?: React.ReactNode;
 }
 
@@ -90,6 +92,8 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
   locale,
   strings,
   presentMode,
+  drawingActive = false,
+  onViewportChange,
   overlay
 }) => {
   const [singleCount, setSingleCount] = useState<number>(3);
@@ -117,6 +121,10 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
   const controlsRef = useRef<OrbitControls | null>(null);
   const autoRotateRef = useRef(autoRotate);
   autoRotateRef.current = autoRotate;
+  const drawingActiveRef = useRef(drawingActive);
+  drawingActiveRef.current = drawingActive;
+  const onViewportChangeRef = useRef(onViewportChange);
+  onViewportChangeRef.current = onViewportChange;
 
   const targetRef = useRef({
     bondDirs: solved.bondDirs.map((d) => new THREE.Vector3(...d).normalize()),
@@ -168,6 +176,8 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
     controls.maxDistance = 13;
     controls.update();
     controlsRef.current = controls;
+    const onControlsStart = () => onViewportChangeRef.current?.();
+    controls.addEventListener('start', onControlsStart);
 
     scene.add(new THREE.HemisphereLight(0xfffdf8, 0xd4cdc0, 1.12));
     const key = new THREE.DirectionalLight(0xfff9ee, 1.75);
@@ -451,9 +461,12 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
         dipoleArrow.position.copy(tgt.dipoleDir).multiplyScalar(-0.75);
       }
 
-      controls.autoRotate = autoRotateRef.current;
-      controls.autoRotateSpeed = 0.85;
-      controls.update();
+      controls.enabled = !drawingActiveRef.current;
+      if (!drawingActiveRef.current) {
+        controls.autoRotate = autoRotateRef.current;
+        controls.autoRotateSpeed = 0.85;
+        controls.update();
+      }
 
       const camDist = camera.position.distanceTo(controls.target);
       if (scene.fog instanceof THREE.Fog) {
@@ -467,6 +480,7 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
 
     return () => {
       cancelAnimationFrame(raf);
+      controls.removeEventListener('start', onControlsStart);
       ro.disconnect();
       controls.dispose();
       renderer.dispose();
@@ -632,7 +646,9 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
                   <span className="builder-name">
                     {locale === 'vi' ? 'Liên kết đơn' : 'Single bond'}
                   </span>
-                  <span className="builder-glyph">A — X</span>
+                  <span className="builder-glyph">
+                    A<span className="glyph-bond-line" aria-hidden="true" />X
+                  </span>
                 </div>
                 <div className="stepper">
                   <button

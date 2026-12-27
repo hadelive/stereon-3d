@@ -2,10 +2,19 @@ import { describe, expect, it } from 'vitest';
 import { REACTIONS } from '../index';
 import {
   buildSn2Mechanism,
+  getSn2LocalizedCopy,
   Sn2LeavingId,
   Sn2NucleophileId,
   Sn2SubstrateId
 } from '../reactions/sn2Composer';
+import {
+  buildDragAxis,
+  DragSession,
+  finishDrag,
+  moveDrag,
+  progressAtPointer,
+  ReactionDragState
+} from '../../components/reactionDrag';
 import { dielsAlderEndo } from '../reactions/dielsAlderEndo';
 import { carbonylBurgiDunitz } from '../reactions/carbonylBurgiDunitz';
 import { aldolZimmermanTraxler } from '../reactions/aldolZimmermanTraxler';
@@ -91,13 +100,26 @@ describe('Core reaction numerical invariants', () => {
 
           if (substrate === 'tbutyl') {
             expect(rxn.energy.blocked).toBe(true);
-            const formBond = rxn.bonds.find((b) => b.id === 'b_nu_form')!;
-            const breakBond = rxn.bonds.find((b) => b.id === 'b_lg_break')!;
-            for (const s of [0, 0.25, 0.5, 0.75, 1]) {
-              expect(formBond.order(s)).toBe(0);
-              expect(breakBond.order(s)).toBe(1);
-              expect(distance3(getPos(rxn, 'nu_atom', s), getPos(rxn, 'c_star', s))).toBeGreaterThan(2.8);
+            expect(rxn.bonds.find((b) => b.kind === 'forming')).toBeUndefined();
+            expect(rxn.bonds.find((b) => b.kind === 'breaking')).toBeUndefined();
+            const intactLgBond = rxn.bonds.find((b) => b.from === 'c_star' && b.to === 'lg');
+            expect(intactLgBond?.kind).toBe('covalent');
+            const initialLgLen = distance3(getPos(rxn, 'c_star', 0), getPos(rxn, 'lg', 0));
+            let minNuDist = Infinity;
+            let minNuT = -1;
+            for (let i = 0; i <= 200; i++) {
+              const s = i / 200;
+              expect(intactLgBond?.order(s)).toBe(1);
+              expect(distance3(getPos(rxn, 'c_star', s), getPos(rxn, 'lg', s))).toBeCloseTo(initialLgLen, 6);
+              const dNu = distance3(getPos(rxn, 'nu_atom', s), getPos(rxn, 'c_star', s));
+              expect(dNu).toBeGreaterThan(2.8);
+              if (dNu < minNuDist) {
+                minNuDist = dNu;
+                minNuT = s;
+              }
             }
+            expect(minNuT).toBeCloseTo(0.5, 3);
+            expect(distance3(getPos(rxn, 'nu_atom', 0), getPos(rxn, 'nu_atom', 1))).toBeCloseTo(0, 6);
           }
 
           if (substrate === 'secbutyl') {
@@ -369,5 +391,110 @@ describe('IRC multi-frame XYZ & Molecule Explorer parser integrity', () => {
     expect(looksLikeSmiles('CCO')).toBe(true);
     expect(looksLikeSmiles('Aspirin')).toBe(false);
     expect(getElementStyle('Xe').atomicNumber).toBe(54);
+  });
+
+  it('SN2 direct-drag state machine projects arbitrary camera axes, enforces end-on fallback, resists steric clash, and handles lifecycle cleanly', () => {
+    // Horizontal, vertical, diagonal, and reversed orientations
+    const horiz = buildDragAxis({ nu: [100, 200], center: [240, 200], nuStart: [100, 200], nuEnd: [210, 200] }, false);
+    expect(horiz).not.toBeNull();
+    expect(horiz!.axis[0]).toBeCloseTo(1, 5);
+    expect(horiz!.axis[1]).toBeCloseTo(0, 5);
+    expect(horiz!.travelPx).toBeCloseTo(110, 5);
+
+    const vertical = buildDragAxis({ nu: [200, 300], center: [200, 180], nuStart: [200, 300], nuEnd: [200, 220] }, false);
+    expect(vertical?.axis[0]).toBeCloseTo(0, 5);
+    expect(vertical?.axis[1]).toBeCloseTo(-1, 5);
+    expect(vertical?.travelPx).toBeCloseTo(80, 5);
+
+    const reversed = buildDragAxis({ nu: [300, 200], center: [160, 200], nuStart: [300, 200], nuEnd: [260, 200] }, true);
+    expect(reversed?.axis[0]).toBeCloseTo(-1, 5);
+    expect(reversed?.travelPx).toBe(80); // Touch minimum travel = 80px
+
+    const diagonal = buildDragAxis({ nu: [100, 100], center: [160, 180], nuStart: [100, 100], nuEnd: [130, 140] }, false);
+    expect(diagonal?.axis[0]).toBeCloseTo(0.6, 5);
+    expect(diagonal?.axis[1]).toBeCloseTo(0.8, 5);
+    expect(diagonal?.travelPx).toBe(64); // Mouse minimum travel = 64px
+
+    // End-on (Newman-like) fallback & non-finite rejection
+    expect(buildDragAxis({ nu: [200, 200], center: [206, 202], nuStart: [200, 200], nuEnd: [204, 201] })).toBeNull();
+    expect(buildDragAxis({ nu: [100, 200], center: [200, 200], nuStart: [100, 200], nuEnd: [110, 200] })).toBeNull();
+    expect(buildDragAxis({ nu: [Number.NaN, 0], center: [100, 0], nuStart: [0, 0], nuEnd: [80, 0] })).toBeNull();
+
+    // Ordinary SN2 lifecycle: tap -> inspect, drag -> snap near tsT -> commit, cancel -> restore
+    const session: DragSession = {
+      pointerId: 1,
+      reactionId: 'sn2-walden-secbutyl-Br-OH',
+      start: [100, 200],
+      axis: [1, 0],
+      startT: 0,
+      limit: 1,
+      tsT: 0.5,
+      travelPx: 100,
+      thresholdPx: 5,
+      blocked: false
+    };
+    const armed: ReactionDragState = { phase: 'armed', session };
+    expect(moveDrag(armed, [103, 200]).phase).toBe('armed'); // Below 5px threshold
+    expect(finishDrag(armed, false)).toEqual({ kind: 'inspect' });
+
+    const nearTs = moveDrag(armed, [149, 200]); // 0.49 snaps to 0.5
+    expect(nearTs.phase).toBe('dragging');
+    if (nearTs.phase === 'dragging') {
+      expect(nearTs.t).toBe(0.5);
+    }
+    // Perpendicular motion produces zero progress change
+    expect(progressAtPointer(session, [100, 350])).toBe(0);
+    // Clamping to [0, 1]
+    expect(progressAtPointer(session, [999, 200])).toBe(1);
+    expect(progressAtPointer(session, [-999, 200])).toBe(0);
+    expect(finishDrag(nearTs, false)).toEqual({ kind: 'commit', t: 0.5, previousT: 0 });
+    expect(finishDrag(nearTs, true)).toEqual({ kind: 'cancel', restoreT: 0 });
+
+    // Blocked SN2 resistance curve: slope decreases toward contact & contact release triggers recoil
+    const blockedSession: DragSession = {
+      ...session,
+      reactionId: 'sn2-walden-tbutyl-Br-OH',
+      limit: 0.5,
+      blocked: true,
+      thresholdPx: 8
+    };
+    const t25 = progressAtPointer(blockedSession, [125, 200]);
+    const t50 = progressAtPointer(blockedSession, [150, 200]);
+    const t75 = progressAtPointer(blockedSession, [175, 200]);
+    const t100 = progressAtPointer(blockedSession, [200, 200]);
+    expect(t25 - 0).toBeGreaterThan(t50 - t25);
+    expect(t50 - t25).toBeGreaterThan(t75 - t50);
+    expect(t75 - t50).toBeGreaterThan(t100 - t75);
+    expect(t100).toBeCloseTo(0.5, 6);
+
+    const partial = moveDrag({ phase: 'armed', session: blockedSession }, [130, 200]);
+    expect(finishDrag(partial, false)?.kind).toBe('commit');
+    const atContact = moveDrag({ phase: 'armed', session: blockedSession }, [200, 200]);
+    expect(finishDrag(atContact, false)).toEqual({ kind: 'recoil', from: 0.5, previousT: 0 });
+  });
+
+  it('SN2 dynamic VI/EN localization adapts to every recipe with zero hardcoded HO⁻/C–Br leaks', () => {
+    const subs: Sn2SubstrateId[] = ['methyl', 'ethyl', 'secbutyl', 'tbutyl'];
+    const lgs: Sn2LeavingId[] = ['Cl', 'Br', 'I'];
+    const nus: Sn2NucleophileId[] = ['OH', 'CN', 'SH', 'I'];
+
+    for (const substrate of subs) {
+      for (const leaving of lgs) {
+        for (const nucleophile of nus) {
+          for (const loc of ['vi', 'en'] as const) {
+            const copy = getSn2LocalizedCopy({ substrate, leaving, nucleophile }, loc);
+            expect(copy.equation).toBeTruthy();
+            expect(copy.stageNames.length).toBe(3);
+            expect(copy.energyLabels?.reactantLabel).toBeTruthy();
+            if (nucleophile === 'CN' && leaving === 'Cl') {
+              expect(copy.summary).toContain('CN⁻');
+              expect(copy.summary).toContain('C–Cl');
+              expect(copy.summary).not.toContain('HO⁻');
+              expect(copy.summary).not.toContain('C–Br');
+            }
+          }
+        }
+      }
+    }
   });
 });

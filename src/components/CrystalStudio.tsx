@@ -236,6 +236,8 @@ interface CrystalStudioProps {
   locale: Locale;
   strings: UiStrings;
   presentMode: boolean;
+  drawingActive?: boolean;
+  onViewportChange?: () => void;
   overlay?: React.ReactNode;
 }
 
@@ -243,6 +245,8 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
   locale,
   strings,
   presentMode,
+  drawingActive = false,
+  onViewportChange,
   overlay
 }) => {
   const [crystalId, setCrystalId] = useState<CrystalId>('nacl');
@@ -267,6 +271,10 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
   } | null>(null);
   const autoRotateRef = useRef(autoRotate);
   autoRotateRef.current = autoRotate;
+  const drawingActiveRef = useRef(drawingActive);
+  drawingActiveRef.current = drawingActive;
+  const onViewportChangeRef = useRef(onViewportChange);
+  onViewportChangeRef.current = onViewportChange;
 
   useEffect(() => {
     const container = containerRef.current;
@@ -297,6 +305,8 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
     controls.maxDistance = 20;
     controls.update();
     controlsRef.current = controls;
+    const onControlsStart = () => onViewportChangeRef.current?.();
+    controls.addEventListener('start', onControlsStart);
 
     scene.add(new THREE.HemisphereLight(0xfffdf8, 0xd4cdc0, 1.12));
     const key = new THREE.DirectionalLight(0xfff9ee, 1.75);
@@ -352,9 +362,12 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
     let raf = 0;
     const animate = () => {
       raf = requestAnimationFrame(animate);
-      controls.autoRotate = autoRotateRef.current;
-      controls.autoRotateSpeed = 0.85;
-      controls.update();
+      controls.enabled = !drawingActiveRef.current;
+      if (!drawingActiveRef.current) {
+        controls.autoRotate = autoRotateRef.current;
+        controls.autoRotateSpeed = 0.85;
+        controls.update();
+      }
       const camDist = camera.position.distanceTo(controls.target);
       if (scene.fog instanceof THREE.Fog) {
         scene.fog.near = Math.max(5, camDist * 0.86);
@@ -366,6 +379,7 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
 
     return () => {
       cancelAnimationFrame(raf);
+      controls.removeEventListener('start', onControlsStart);
       ro.disconnect();
       controls.dispose();
       renderer.dispose();

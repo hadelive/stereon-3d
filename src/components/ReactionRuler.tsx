@@ -1,8 +1,15 @@
 import React, { useRef } from 'react';
-import { Pause, Play, RotateCcw } from 'lucide-react';
+import { Pause, Play, RotateCcw, Undo2 } from 'lucide-react';
 import { ReactionMechanism } from '../chemistry/types';
 import { clamp } from '../chemistry/math';
 import { UiStrings } from '../i18n';
+
+interface PresenterSubstrateOption {
+  id: string;
+  label: string;
+  active: boolean;
+  onSelect: () => void;
+}
 
 interface ReactionRulerProps {
   reaction: ReactionMechanism;
@@ -10,6 +17,9 @@ interface ReactionRulerProps {
   strings: UiStrings;
   t: number;
   playing: boolean;
+  canUndo?: boolean;
+  onUndo?: () => void;
+  presenterSubstrates?: PresenterSubstrateOption[];
   onTogglePlay: () => void;
   onReset: () => void;
   onChangeT: (nextT: number) => void;
@@ -23,6 +33,9 @@ export const ReactionRuler: React.FC<ReactionRulerProps> = ({
   strings,
   t,
   playing,
+  canUndo = false,
+  onUndo,
+  presenterSubstrates,
   onTogglePlay,
   onReset,
   onChangeT
@@ -58,6 +71,32 @@ export const ReactionRuler: React.FC<ReactionRulerProps> = ({
         >
           <RotateCcw size={15} aria-hidden="true" />
         </button>
+        {canUndo && onUndo && (
+          <button
+            type="button"
+            className="icon-action"
+            aria-label={strings.undoLabel}
+            title={strings.undoLabel}
+            onClick={onUndo}
+          >
+            <Undo2 size={15} aria-hidden="true" />
+          </button>
+        )}
+        {presenterSubstrates && presenterSubstrates.length > 0 && (
+          <div className="presenter-sub-switch" role="group" aria-label={strings.substrateLabel}>
+            {presenterSubstrates.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                className={`mini-chip ${opt.active ? 'is-active' : ''}`}
+                aria-pressed={opt.active}
+                onClick={opt.onSelect}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="ruler-body">
@@ -99,6 +138,9 @@ export const ReactionRuler: React.FC<ReactionRulerProps> = ({
           onPointerUp={() => {
             draggingRef.current = false;
           }}
+          onPointerCancel={() => {
+            draggingRef.current = false;
+          }}
           onKeyDown={(e) => {
             if (e.key === 'ArrowRight') {
               e.preventDefault();
@@ -106,6 +148,12 @@ export const ReactionRuler: React.FC<ReactionRulerProps> = ({
             } else if (e.key === 'ArrowLeft') {
               e.preventDefault();
               onChangeT(clamp(t - 0.04, 0, 1));
+            } else if (e.key === 'Home') {
+              e.preventDefault();
+              onChangeT(0);
+            } else if (e.key === 'End') {
+              e.preventDefault();
+              onChangeT(1);
             }
           }}
         >

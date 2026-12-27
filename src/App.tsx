@@ -14,6 +14,7 @@ import {
 import { REACTIONS, getReactionById } from './chemistry';
 import {
   buildSn2Mechanism,
+  getSn2LocalizedCopy,
   Sn2LeavingId,
   Sn2NucleophileId,
   Sn2Recipe,
@@ -24,7 +25,8 @@ import {
   SAMPLE_HCN_HNC_XYZ
 } from './chemistry/ircTrajectory';
 import { ReactionMechanism } from './chemistry/types';
-import { CameraPreset, MoleculeViewer3D } from './components/MoleculeViewer3D';
+import { CameraPreset, MoleculeViewer3D, Sn2DragBinding } from './components/MoleculeViewer3D';
+import { DragOutcome } from './components/reactionDrag';
 import { EnergyDiagram } from './components/EnergyDiagram';
 import { GeometryPanel } from './components/GeometryPanel';
 import { ReactionRuler } from './components/ReactionRuler';
@@ -91,6 +93,9 @@ export const App: React.FC = () => {
   const [presentMode, setPresentMode] = useState<boolean>(initial.present);
   const [drawMode, setDrawMode] = useState<boolean>(false);
   const [clearDrawSignal, setClearDrawSignal] = useState<number>(0);
+  const hasInkRef = useRef<boolean>(false);
+  const [inkClearedNotice, setInkClearedNotice] = useState<string | null>(null);
+  const inkNoticeTimerRef = useRef<number>(0);
 
   const [reactionId, setReactionId] = useState<string>(initial.rxnId);
   const [sn2Recipe, setSn2Recipe] = useState<Sn2Recipe>(initial.sn2);
@@ -98,8 +103,12 @@ export const App: React.FC = () => {
   const [ircError, setIrcError] = useState<string | null>(null);
   const ircInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [t, setT] = useState<number>(0.18);
+  const [t, setT] = useState<number>(initial.rxnId === 'sn2-walden' ? 0 : 0.18);
   const [playing, setPlaying] = useState<boolean>(false);
+  const [undoT, setUndoT] = useState<number | null>(null);
+  const [hasDraggedSn2, setHasDraggedSn2] = useState<boolean>(false);
+  const [sn2EndOn, setSn2EndOn] = useState<boolean>(false);
+  const [blockedRecoilNotice, setBlockedRecoilNotice] = useState<boolean>(false);
   const [showOrbitals, setShowOrbitals] = useState<boolean>(true);
   const [showLabels, setShowLabels] = useState<boolean>(true);
   const [showRulers, setShowRulers] = useState<boolean>(true);
@@ -111,6 +120,31 @@ export const App: React.FC = () => {
   const strings = UI_STRINGS[locale];
   const isIrcMode = reactionId === 'irc';
   const baseReaction = isIrcMode ? ircReaction : getReactionById(reactionId);
+  const isSn2Active = !isIrcMode && baseReaction.id === 'sn2-walden';
+
+  const clearStaleInk = (notify = true) => {
+    if (!hasInkRef.current) return;
+    hasInkRef.current = false;
+    setClearDrawSignal((n) => n + 1);
+    if (notify) {
+      setInkClearedNotice(strings.drawClearedNotice);
+      window.clearTimeout(inkNoticeTimerRef.current);
+      inkNoticeTimerRef.current = window.setTimeout(() => {
+        setInkClearedNotice(null);
+      }, 2600);
+    }
+  };
+
+  useEffect(() => {
+    document.documentElement.lang = locale;
+  }, [locale]);
+
+  useEffect(
+    () => () => {
+      window.clearTimeout(inkNoticeTimerRef.current);
+    },
+    []
+  );
 
   const reaction = useMemo(() => {
     if (isIrcMode) return ircReaction;
@@ -135,15 +169,11 @@ export const App: React.FC = () => {
           ircReaction.stages[2]?.shortName ?? (locale === 'vi' ? 'Cuối' : 'End')
         ]
       }
-    : reaction.energy.blocked && baseLocalized
-      ? {
-          ...baseLocalized,
-          stageNames:
-            locale === 'vi'
-              ? ['Chất đầu', 'Cản trở vdW', 'Không phản ứng']
-              : ['Reactants', 'Steric clash', 'No reaction']
-        }
+    : isSn2Active
+      ? getSn2LocalizedCopy(sn2Recipe, locale)
       : baseLocalized;
+
+  const displayEquation = localized.equation ?? reaction.equation;
 
   const tweenRafRef = useRef<number>(0);
 
@@ -218,12 +248,18 @@ export const App: React.FC = () => {
     return () => cancelAnimationFrame(rafId);
   }, [playing, studioMode]);
 
-  const animateToT = (targetT: number) => {
+  const animateToT = (targetT: number, fromT?: number, duration = 620) => {
     cancelAnimationFrame(tweenRafRef.current);
     setPlaying(false);
-    const startT = t;
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (prefersReduced) {
+      setT(targetT);
+      return;
+    }
+    const startT = fromT ?? t;
     const startTime = performance.now();
-    const duration = 620;
 
     const step = (now: number) => {
       const p = Math.min(1, (now - startTime) / duration);
@@ -240,24 +276,31 @@ export const App: React.FC = () => {
 
   const handleSelectReaction = (id: string) => {
     cancelAnimationFrame(tweenRafRef.current);
+    clearStaleInk(true);
     setPlaying(false);
     setSelectedAtomId(null);
+    setUndoT(null);
+    setBlockedRecoilNotice(false);
+    setSn2EndOn(false);
     setCameraPreset('default');
     setShowVdw(id === 'sn2-walden' && sn2Recipe.substrate === 'tbutyl');
     setIrcError(null);
     setReactionId(id);
-    setT(0.18);
+    setT(id === 'sn2-walden' ? 0 : 0.18);
   };
 
   const handleUpdateSn2 = (patch: Partial<Sn2Recipe>) => {
     cancelAnimationFrame(tweenRafRef.current);
+    clearStaleInk(true);
     setPlaying(false);
     setSelectedAtomId(null);
+    setUndoT(null);
+    setBlockedRecoilNotice(false);
+    setT(0);
     setSn2Recipe((prev) => {
       const next = { ...prev, ...patch };
       if (patch.substrate === 'tbutyl') {
         setShowVdw(true);
-        setT(0.35);
       } else if (patch.substrate) {
         setShowVdw(false);
       }
@@ -294,17 +337,69 @@ export const App: React.FC = () => {
 
   const handleScrub = (nextT: number) => {
     cancelAnimationFrame(tweenRafRef.current);
+    clearStaleInk(true);
     setPlaying(false);
+    setBlockedRecoilNotice(false);
     setT(nextT);
   };
+
+  const handleSn2DragFinish = (outcome: DragOutcome) => {
+    if (outcome.kind === 'cancel') {
+      setT(outcome.restoreT);
+      return;
+    }
+    if (outcome.kind === 'commit') {
+      setHasDraggedSn2(true);
+      setUndoT(outcome.previousT);
+      setBlockedRecoilNotice(false);
+      setT(outcome.t);
+      return;
+    }
+    if (outcome.kind === 'recoil') {
+      setHasDraggedSn2(true);
+      setUndoT(outcome.previousT);
+      setBlockedRecoilNotice(true);
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate(14);
+      }
+      setT(outcome.from);
+      animateToT(1, outcome.from, 520);
+    }
+  };
+
+  const sn2DragBinding: Sn2DragBinding | undefined = isSn2Active
+    ? {
+        enabled: true,
+        onStart: () => {
+          cancelAnimationFrame(tweenRafRef.current);
+          clearStaleInk(true);
+          setPlaying(false);
+          setBlockedRecoilNotice(false);
+        },
+        onProgress: (nextT) => {
+          setT(nextT);
+        },
+        onFinish: handleSn2DragFinish,
+        onEndOnChange: setSn2EndOn
+      }
+    : undefined;
 
   const annotationLayer = (
     <AnnotationOverlay
       active={drawMode}
       hint={strings.drawHint}
+      canvasLabel={strings.drawCanvasLabel}
       clearLabel={strings.drawClear}
+      clearedNotice={inkClearedNotice}
       clearSignal={clearDrawSignal}
-      onClear={() => setClearDrawSignal((n) => n + 1)}
+      onInkChange={(hasInk) => {
+        hasInkRef.current = hasInk;
+      }}
+      onClear={() => {
+        hasInkRef.current = false;
+        setInkClearedNotice(null);
+        setClearDrawSignal((n) => n + 1);
+      }}
     />
   );
 
@@ -385,7 +480,16 @@ export const App: React.FC = () => {
             type="button"
             className={`hud-btn ${drawMode ? 'is-active' : ''}`}
             aria-pressed={drawMode}
-            onClick={() => setDrawMode((d) => !d)}
+            onClick={() => {
+              setDrawMode((d) => {
+                const next = !d;
+                if (next) {
+                  cancelAnimationFrame(tweenRafRef.current);
+                  setPlaying(false);
+                }
+                return next;
+              });
+            }}
           >
             <PenTool size={14} aria-hidden="true" />
             <span>{strings.drawTool}</span>
@@ -422,9 +526,12 @@ export const App: React.FC = () => {
                   showRulers={showRulers}
                   showVdw={showVdw}
                   autoRotate={false}
+                  drawingActive={drawMode}
                   cameraPreset={cameraPreset}
                   selectedAtomId={selectedAtomId}
                   onSelectAtom={setSelectedAtomId}
+                  onViewportChange={() => clearStaleInk(true)}
+                  sn2Drag={sn2DragBinding}
                   resetSignal={resetSignal}
                 />
 
@@ -456,7 +563,41 @@ export const App: React.FC = () => {
                       <span>IRC</span>
                     </button>
                   </nav>
-                  <div className="float-equation">{reaction.equation}</div>
+                  <div className="float-equation">{displayEquation}</div>
+                  {isSn2Active && !selectedAtomId && !drawMode && (
+                    <div className="stage-cue-row" role="status" aria-live="polite">
+                      {sn2EndOn ? (
+                        <button
+                          type="button"
+                          className="stage-cue-btn"
+                          onClick={() => {
+                            clearStaleInk(true);
+                            setCameraPreset('orbital');
+                          }}
+                        >
+                          {strings.sideViewAction}
+                        </button>
+                      ) : blockedRecoilNotice ? (
+                        <>
+                          <span className="stage-cue-pill stage-cue-pill--blocked">
+                            {strings.stericBlockedBadge} · {strings.noSn2ActionNote}
+                          </span>
+                          <button
+                            type="button"
+                            className="stage-cue-btn"
+                            onClick={() => {
+                              setBlockedRecoilNotice(false);
+                              setT(0);
+                            }}
+                          >
+                            {strings.tryAgainLabel}
+                          </button>
+                        </>
+                      ) : !hasDraggedSn2 ? (
+                        <span className="stage-cue-pill">{strings.dragNucleophileCue}</span>
+                      ) : null}
+                    </div>
+                  )}
                 </div>
 
                 <div className="stage-float-tr" role="toolbar">
@@ -502,9 +643,11 @@ export const App: React.FC = () => {
                     <button
                       type="button"
                       className={`hud-btn ${cameraPreset === 'newman' ? 'is-active' : ''}`}
-                      onClick={() =>
-                        setCameraPreset((p) => (p === 'newman' ? 'default' : 'newman'))
-                      }
+                      aria-pressed={cameraPreset === 'newman'}
+                      onClick={() => {
+                        clearStaleInk(true);
+                        setCameraPreset((p) => (p === 'newman' ? 'default' : 'newman'));
+                      }}
                     >
                       <Eye size={14} aria-hidden="true" />
                       <span>{strings.cameraNewman}</span>
@@ -516,6 +659,7 @@ export const App: React.FC = () => {
                     aria-label={strings.resetView}
                     title={strings.resetView}
                     onClick={() => {
+                      clearStaleInk(true);
                       setCameraPreset('default');
                       setResetSignal((n) => n + 1);
                     }}
@@ -538,16 +682,18 @@ export const App: React.FC = () => {
                   <div className="canvas-whisper">{strings.canvasWhisper}</div>
                 )}
 
-                <div className="bond-key">
-                  <span className="bond-key-item">
-                    <span className="bond-line bond-line--forming" aria-hidden="true" />
-                    {strings.forming}
-                  </span>
-                  <span className="bond-key-item">
-                    <span className="bond-line bond-line--breaking" aria-hidden="true" />
-                    {strings.breaking}
-                  </span>
-                </div>
+                {!reaction.energy.blocked && (
+                  <div className="bond-key">
+                    <span className="bond-key-item">
+                      <span className="bond-line bond-line--forming" aria-hidden="true" />
+                      {strings.forming}
+                    </span>
+                    <span className="bond-key-item">
+                      <span className="bond-line bond-line--breaking" aria-hidden="true" />
+                      {strings.breaking}
+                    </span>
+                  </div>
+                )}
               </div>
 
               <ReactionRuler
@@ -556,7 +702,37 @@ export const App: React.FC = () => {
                 strings={strings}
                 t={t}
                 playing={playing}
+                canUndo={undoT !== null}
+                onUndo={() => {
+                  if (undoT === null) return;
+                  cancelAnimationFrame(tweenRafRef.current);
+                  clearStaleInk(true);
+                  setPlaying(false);
+                  setBlockedRecoilNotice(false);
+                  setT(undoT);
+                  setUndoT(null);
+                }}
+                presenterSubstrates={
+                  presentMode && isSn2Active
+                    ? [
+                        {
+                          id: 'secbutyl',
+                          label: '2-Bu',
+                          active: sn2Recipe.substrate === 'secbutyl',
+                          onSelect: () => handleUpdateSn2({ substrate: 'secbutyl' })
+                        },
+                        {
+                          id: 'tbutyl',
+                          label: 't-Bu',
+                          active: sn2Recipe.substrate === 'tbutyl',
+                          onSelect: () => handleUpdateSn2({ substrate: 'tbutyl' })
+                        }
+                      ]
+                    : undefined
+                }
                 onTogglePlay={() => {
+                  clearStaleInk(true);
+                  setBlockedRecoilNotice(false);
                   if (!playing && t >= 0.99) {
                     setT(0);
                   }
@@ -564,7 +740,9 @@ export const App: React.FC = () => {
                 }}
                 onReset={() => {
                   cancelAnimationFrame(tweenRafRef.current);
+                  clearStaleInk(true);
                   setPlaying(false);
+                  setBlockedRecoilNotice(false);
                   setT(0);
                 }}
                 onChangeT={handleScrub}
@@ -601,6 +779,7 @@ export const App: React.FC = () => {
                               key={id}
                               type="button"
                               className={`mini-chip ${sn2Recipe.substrate === id ? 'is-active' : ''}`}
+                              aria-pressed={sn2Recipe.substrate === id}
                               onClick={() => handleUpdateSn2({ substrate: id })}
                             >
                               {lbl}
@@ -617,9 +796,14 @@ export const App: React.FC = () => {
                               key={lg}
                               type="button"
                               className={`mini-chip ${sn2Recipe.leaving === lg ? 'is-active' : ''}`}
+                              aria-pressed={sn2Recipe.leaving === lg}
+                              aria-label={`${locale === 'vi' ? 'Nhóm xuất' : 'Leaving group'} ${lg}`}
                               onClick={() => handleUpdateSn2({ leaving: lg })}
                             >
-                              –{lg}
+                              <span className="lg-bond-chip">
+                                <span className="chip-bond-line" aria-hidden="true" />
+                                {lg}
+                              </span>
                             </button>
                           ))}
                         </div>
@@ -640,6 +824,7 @@ export const App: React.FC = () => {
                               key={id}
                               type="button"
                               className={`mini-chip ${sn2Recipe.nucleophile === id ? 'is-active' : ''}`}
+                              aria-pressed={sn2Recipe.nucleophile === id}
                               onClick={() => handleUpdateSn2({ nucleophile: id })}
                             >
                               {lbl}
@@ -734,6 +919,7 @@ export const App: React.FC = () => {
                   reaction={reaction}
                   locale={locale}
                   strings={strings}
+                  energyLabels={localized.energyLabels}
                   t={t}
                   onChangeT={handleScrub}
                 />
@@ -763,6 +949,8 @@ export const App: React.FC = () => {
               locale={locale}
               strings={strings}
               presentMode={presentMode}
+              drawingActive={drawMode}
+              onViewportChange={() => clearStaleInk(true)}
               overlay={annotationLayer}
             />
           )}
@@ -772,6 +960,8 @@ export const App: React.FC = () => {
               locale={locale}
               strings={strings}
               presentMode={presentMode}
+              drawingActive={drawMode}
+              onViewportChange={() => clearStaleInk(true)}
               overlay={annotationLayer}
             />
           )}
@@ -780,6 +970,8 @@ export const App: React.FC = () => {
             <MoleculeExplorer
               locale={locale}
               presentMode={presentMode}
+              drawingActive={drawMode}
+              onViewportChange={() => clearStaleInk(true)}
               overlay={annotationLayer}
             />
           )}

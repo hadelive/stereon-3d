@@ -115,10 +115,10 @@ export const Mechanism2DCard: React.FC<Mechanism2DCardProps> = ({
               {blocked ? (
                 <g style={{ opacity: prodOpacity }}>
                   <text x="208" y="54" className="mech2d-atom mech2d-accent">
-                    {locale === 'vi' ? 'Khóa lập thể (3°)' : 'Sterically blocked'}
+                    {locale === 'vi' ? 'Bị cản trở lập thể' : 'Sterically blocked'}
                   </text>
                   <text x="208" y="74" className="mech2d-sub">
-                    {locale === 'vi' ? '3 nhóm CH₃ chắn trục 180°' : '3 CH₃ block 180° attack'}
+                    {locale === 'vi' ? 'Không xảy ra phản ứng SN2' : 'No SN2 substitution'}
                   </text>
                 </g>
               ) : (

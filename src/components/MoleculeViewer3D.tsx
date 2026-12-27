@@ -4,8 +4,24 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { ReactionMechanism, Vec3 } from '../chemistry/types';
 import { getReactionElementStyle } from '../chemistry/elements';
 import { angleDeg, distance3 } from '../chemistry/math';
+import {
+  buildDragAxis,
+  DragOutcome,
+  finishDrag,
+  moveDrag,
+  Point2,
+  ReactionDragState
+} from './reactionDrag';
 
 export type CameraPreset = 'default' | 'newman' | 'orbital';
+
+export interface Sn2DragBinding {
+  enabled: boolean;
+  onStart: (startT: number) => void;
+  onProgress: (t: number) => void;
+  onFinish: (outcome: DragOutcome) => void;
+  onEndOnChange?: (endOn: boolean) => void;
+}
 
 interface MoleculeViewer3DProps {
   reaction: ReactionMechanism;
@@ -16,9 +32,12 @@ interface MoleculeViewer3DProps {
   showRulers: boolean;
   showVdw: boolean;
   autoRotate: boolean;
+  drawingActive?: boolean;
   cameraPreset: CameraPreset;
   selectedAtomId: string | null;
   onSelectAtom: (atomId: string | null) => void;
+  onViewportChange?: () => void;
+  sn2Drag?: Sn2DragBinding;
   resetSignal: number;
 }
 
@@ -241,15 +260,19 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
   showRulers,
   showVdw,
   autoRotate,
+  drawingActive = false,
   cameraPreset,
   selectedAtomId,
   onSelectAtom,
+  onViewportChange,
+  sn2Drag,
   resetSignal
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const labelLayerRef = useRef<HTMLDivElement | null>(null);
   const dimSvgRef = useRef<SVGSVGElement | null>(null);
   const angleLayerRef = useRef<HTMLDivElement | null>(null);
+  const dragRingRef = useRef<HTMLDivElement | null>(null);
   const scaleBarFillRef = useRef<HTMLDivElement | null>(null);
   const scaleBarLabelRef = useRef<HTMLSpanElement | null>(null);
 
@@ -339,9 +362,12 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
     showRulers,
     showVdw,
     autoRotate,
+    drawingActive,
     cameraPreset,
     selectedAtomId,
     onSelectAtom,
+    onViewportChange,
+    sn2Drag,
     distanceReadings,
     angleReadings
   });
@@ -354,12 +380,19 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
     showRulers,
     showVdw,
     autoRotate,
+    drawingActive,
     cameraPreset,
     selectedAtomId,
     onSelectAtom,
+    onViewportChange,
+    sn2Drag,
     distanceReadings,
     angleReadings
   };
+
+  const dragStateRef = useRef<ReactionDragState>({ phase: 'idle' });
+  const dragCancelRef = useRef<(() => void) | null>(null);
+  const lastEndOnRef = useRef<boolean>(false);
 
   const cacheRef = useRef<{
     reactionId: string;
@@ -533,16 +566,284 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
 
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
+    const projTmp = new THREE.Vector3();
     let downX = 0;
     let downY = 0;
+    let downOnCanvas = false;
+    let suppressNextClickSelect = false;
+    let dragRafId = 0;
+    let pendingDragT: number | null = null;
+    let pendingDragReactionId = '';
+    const activePointerIds = new Set<number>();
+
+    const projectWorldToCss = (vec: Vec3, rect: DOMRect): Point2 | null => {
+      projTmp.set(vec[0], vec[1], vec[2]).project(camera);
+      if (
+        !Number.isFinite(projTmp.x) ||
+        !Number.isFinite(projTmp.y) ||
+        !Number.isFinite(projTmp.z) ||
+        projTmp.z > 1 ||
+        projTmp.z < -1
+      ) {
+        return null;
+      }
+      return [
+        ((projTmp.x + 1) * 0.5) * rect.width,
+        ((1 - projTmp.y) * 0.5) * rect.height
+      ];
+    };
+
+    const getNucleophileDragAxis = (rect: DOMRect, isTouch: boolean) => {
+      const cur = stateRef.current;
+      const rxn = cur.reaction;
+      const nuAtom = rxn.atoms.find((a) => a.id === 'nu_atom');
+      const centerAtom = rxn.atoms.find((a) => a.id === 'c_star');
+      if (!nuAtom || !centerAtom) return null;
+      const blocked = Boolean(rxn.energy.blocked);
+      const limit = blocked ? rxn.energy.tsT : 1;
+      const nuP = projectWorldToCss(nuAtom.pos(cur.t), rect);
+      const cP = projectWorldToCss(centerAtom.pos(cur.t), rect);
+      const nuStart = projectWorldToCss(nuAtom.pos(0), rect);
+      const nuEnd = projectWorldToCss(nuAtom.pos(limit), rect);
+      if (!nuP || !cP || !nuStart || !nuEnd) return null;
+      const axisInfo = buildDragAxis({ nu: nuP, center: cP, nuStart, nuEnd }, isTouch);
+      return axisInfo ? { ...axisInfo, nuP, limit, blocked } : null;
+    };
+
+    const isEligibleSn2Drag = () => {
+      const cur = stateRef.current;
+      if (!cur.sn2Drag?.enabled || cur.drawingActive) return false;
+      if (cur.reaction.energy.blocked && cur.t > cur.reaction.energy.tsT + 0.01) return false;
+      return true;
+    };
+
+    const isPointerOverNucleophile = (clientX: number, clientY: number, rect: DOMRect): boolean => {
+      const cache = cacheRef.current;
+      if (!cache) return false;
+      const nuMesh = cache.atomMeshes.get('nu_atom');
+      if (!nuMesh) return false;
+
+      pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+
+      const atomList = Array.from(cache.atomMeshes.values());
+      const hits = raycaster.intersectObjects(atomList, false);
+      if (hits.length > 0) {
+        return hits[0].object === nuMesh;
+      }
+
+      // 44px minimum projected touch/pointer target when no foreground atom occludes the nucleophile
+      const nuPos = cache.atomPositions.get('nu_atom');
+      if (!nuPos) return false;
+      const nuScreen = projectWorldToCss([nuPos.x, nuPos.y, nuPos.z], rect);
+      if (!nuScreen) return false;
+      const localX = clientX - rect.left;
+      const localY = clientY - rect.top;
+      return Math.hypot(localX - nuScreen[0], localY - nuScreen[1]) <= 22;
+    };
+
+    const cancelDragRaf = () => {
+      if (dragRafId) {
+        cancelAnimationFrame(dragRafId);
+        dragRafId = 0;
+      }
+      pendingDragT = null;
+    };
+
+    const endActiveDrag = (cancelled: boolean, pointerId?: number) => {
+      const curDrag = dragStateRef.current;
+      if (curDrag.phase === 'idle') return;
+      cancelDragRaf();
+      const pid = pointerId ?? curDrag.session.pointerId;
+      dragStateRef.current = { phase: 'idle' };
+      controls.enabled = !stateRef.current.drawingActive;
+      renderer.domElement.style.cursor = '';
+      if (renderer.domElement.hasPointerCapture(pid)) {
+        try {
+          renderer.domElement.releasePointerCapture(pid);
+        } catch {
+          // Ignore already-released pointer captures
+        }
+      }
+      const outcome = finishDrag(curDrag, cancelled);
+      if (outcome && curDrag.session.reactionId === stateRef.current.reaction.id) {
+        if (outcome.kind === 'inspect') {
+          stateRef.current.onSelectAtom('nu_atom');
+        } else {
+          suppressNextClickSelect = true;
+          stateRef.current.sn2Drag?.onFinish(outcome);
+        }
+      }
+    };
+
+    dragCancelRef.current = () => endActiveDrag(true);
+
+    const onControlsStart = () => {
+      if (dragStateRef.current.phase === 'idle') {
+        stateRef.current.onViewportChange?.();
+      }
+    };
+    controls.addEventListener('start', onControlsStart);
+
+    const onCapturePointerDown = (e: PointerEvent) => {
+      if (stateRef.current.drawingActive) return;
+      activePointerIds.add(e.pointerId);
+
+      // Second finger during an active reaction drag cancels manipulation safely
+      if (dragStateRef.current.phase !== 'idle' && activePointerIds.size > 1) {
+        endActiveDrag(true);
+        return;
+      }
+
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      if (!isEligibleSn2Drag()) return;
+
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      if (!isPointerOverNucleophile(e.clientX, e.clientY, rect)) return;
+
+      const isTouch = e.pointerType === 'touch';
+      const axisInfo = getNucleophileDragAxis(rect, isTouch);
+      if (!axisInfo) {
+        if (!lastEndOnRef.current) {
+          lastEndOnRef.current = true;
+          stateRef.current.sn2Drag?.onEndOnChange?.(true);
+        }
+        return;
+      }
+
+      e.stopPropagation();
+      camGoalRef.current = null;
+      controls.enabled = false;
+      try {
+        renderer.domElement.setPointerCapture(e.pointerId);
+      } catch {
+        // Synthetic pointer events in tests may not support capture
+      }
+
+      const startPoint: Point2 = [e.clientX - rect.left, e.clientY - rect.top];
+      const startT = stateRef.current.t;
+      dragStateRef.current = {
+        phase: 'armed',
+        session: {
+          pointerId: e.pointerId,
+          reactionId: stateRef.current.reaction.id,
+          start: startPoint,
+          axis: axisInfo.axis,
+          startT,
+          limit: axisInfo.limit,
+          tsT: stateRef.current.reaction.energy.tsT,
+          travelPx: axisInfo.travelPx,
+          thresholdPx: isTouch ? 8 : 5,
+          blocked: axisInfo.blocked
+        }
+      };
+      renderer.domElement.style.cursor = 'grabbing';
+      stateRef.current.sn2Drag?.onStart(startT);
+    };
+
+    const onCapturePointerMove = (e: PointerEvent) => {
+      const curDrag = dragStateRef.current;
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+
+      if (curDrag.phase === 'idle') {
+        if (e.pointerType !== 'touch' && isEligibleSn2Drag()) {
+          const over = isPointerOverNucleophile(e.clientX, e.clientY, rect);
+          const axisInfo = over ? getNucleophileDragAxis(rect, false) : null;
+          renderer.domElement.style.cursor = over && axisInfo ? 'grab' : '';
+        }
+        return;
+      }
+
+      if (e.pointerId !== curDrag.session.pointerId) return;
+      e.stopPropagation();
+
+      const pt: Point2 = [e.clientX - rect.left, e.clientY - rect.top];
+      const nextDrag = moveDrag(curDrag, pt);
+      dragStateRef.current = nextDrag;
+
+      if (nextDrag.phase === 'dragging') {
+        pendingDragT = nextDrag.t;
+        pendingDragReactionId = nextDrag.session.reactionId;
+        if (!dragRafId) {
+          dragRafId = requestAnimationFrame(() => {
+            dragRafId = 0;
+            if (
+              pendingDragT !== null &&
+              pendingDragReactionId === stateRef.current.reaction.id
+            ) {
+              const tToSend = pendingDragT;
+              pendingDragT = null;
+              stateRef.current.sn2Drag?.onProgress(tToSend);
+            }
+          });
+        }
+      }
+    };
+
+    const onCapturePointerUp = (e: PointerEvent) => {
+      activePointerIds.delete(e.pointerId);
+      const curDrag = dragStateRef.current;
+      if (curDrag.phase === 'idle' || e.pointerId !== curDrag.session.pointerId) return;
+      e.stopPropagation();
+
+      // Flush final pointer coordinate before committing
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        const pt: Point2 = [e.clientX - rect.left, e.clientY - rect.top];
+        dragStateRef.current = moveDrag(curDrag, pt);
+      }
+      endActiveDrag(false, e.pointerId);
+    };
+
+    const onCapturePointerCancel = (e: PointerEvent) => {
+      activePointerIds.delete(e.pointerId);
+      const curDrag = dragStateRef.current;
+      if (curDrag.phase === 'idle' || e.pointerId !== curDrag.session.pointerId) return;
+      e.stopPropagation();
+      endActiveDrag(true, e.pointerId);
+    };
+
+    const onLostPointerCapture = (e: PointerEvent) => {
+      activePointerIds.delete(e.pointerId);
+      const curDrag = dragStateRef.current;
+      if (curDrag.phase !== 'idle' && e.pointerId === curDrag.session.pointerId) {
+        endActiveDrag(true, e.pointerId);
+      }
+    };
+
+    const onWindowBlur = () => {
+      activePointerIds.clear();
+      if (dragStateRef.current.phase !== 'idle') {
+        endActiveDrag(true);
+      }
+    };
+
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && dragStateRef.current.phase !== 'idle') {
+        e.preventDefault();
+        endActiveDrag(true);
+      }
+    };
 
     const onPointerDown = (e: PointerEvent) => {
+      if (stateRef.current.drawingActive || dragStateRef.current.phase !== 'idle') return;
       downX = e.clientX;
       downY = e.clientY;
+      downOnCanvas = true;
       camGoalRef.current = null;
     };
 
     const onPointerUp = (e: PointerEvent) => {
+      if (suppressNextClickSelect) {
+        suppressNextClickSelect = false;
+        downOnCanvas = false;
+        return;
+      }
+      if (!downOnCanvas || stateRef.current.drawingActive) return;
+      downOnCanvas = false;
       if (Math.hypot(e.clientX - downX, e.clientY - downY) > 5) return;
       const cache = cacheRef.current;
       if (!cache) return;
@@ -561,6 +862,13 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
       }
     };
 
+    renderer.domElement.addEventListener('pointerdown', onCapturePointerDown, { capture: true });
+    renderer.domElement.addEventListener('pointermove', onCapturePointerMove, { capture: true });
+    renderer.domElement.addEventListener('pointerup', onCapturePointerUp, { capture: true });
+    renderer.domElement.addEventListener('pointercancel', onCapturePointerCancel, { capture: true });
+    renderer.domElement.addEventListener('lostpointercapture', onLostPointerCapture);
+    window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('keydown', onWindowKeyDown);
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
     renderer.domElement.addEventListener('pointerup', onPointerUp);
 
@@ -577,6 +885,8 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
         if (Math.abs(w - lastW) > 24 || Math.abs(h - lastH) > 24) {
           lastW = w;
           lastH = h;
+          endActiveDrag(true);
+          stateRef.current.onViewportChange?.();
           const pose = computeProjectedCameraPose(
             stateRef.current.reaction,
             stateRef.current.cameraPreset,
@@ -636,23 +946,38 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
     const animate = () => {
       rafId = requestAnimationFrame(animate);
 
+      const isDraggingReaction = dragStateRef.current.phase !== 'idle';
+      const isDrawing = stateRef.current.drawingActive;
+      controls.enabled = !isDraggingReaction && !isDrawing;
+
       const goal = camGoalRef.current;
-      if (goal) {
-        camera.position.lerp(goal.pos, 0.11);
-        controls.target.lerp(goal.target, 0.11);
-        if (
-          camera.position.distanceTo(goal.pos) < 0.03 &&
-          controls.target.distanceTo(goal.target) < 0.03
-        ) {
+      if (goal && !isDraggingReaction && !isDrawing) {
+        const prefersReduced =
+          typeof window !== 'undefined' &&
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        if (prefersReduced) {
           camera.position.copy(goal.pos);
           controls.target.copy(goal.target);
           camGoalRef.current = null;
+        } else {
+          camera.position.lerp(goal.pos, 0.11);
+          controls.target.lerp(goal.target, 0.11);
+          if (
+            camera.position.distanceTo(goal.pos) < 0.03 &&
+            controls.target.distanceTo(goal.target) < 0.03
+          ) {
+            camera.position.copy(goal.pos);
+            controls.target.copy(goal.target);
+            camGoalRef.current = null;
+          }
         }
       }
 
-      controls.autoRotate = stateRef.current.autoRotate;
-      controls.autoRotateSpeed = 0.85;
-      controls.update();
+      if (!isDraggingReaction && !isDrawing) {
+        controls.autoRotate = stateRef.current.autoRotate;
+        controls.autoRotateSpeed = 0.85;
+        controls.update();
+      }
 
       // Gentle depth-cue fog tuned to preserve foreground contrast on classroom projectors
       const camDist = camera.position.distanceTo(controls.target);
@@ -684,6 +1009,33 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
       const w = container.clientWidth;
       const h = container.clientHeight;
       if (w <= 0 || h <= 0) return;
+
+      // 0. Quiet vermilion ring affordance around draggable SN2 nucleophile + live end-on check
+      const ringEl = dragRingRef.current;
+      if (ringEl && cache) {
+        if (isEligibleSn2Drag()) {
+          const rect = renderer.domElement.getBoundingClientRect();
+          const axisInfo = rect.width > 0 && rect.height > 0 ? getNucleophileDragAxis(rect, false) : null;
+          const endOn = !axisInfo;
+          if (endOn !== lastEndOnRef.current) {
+            lastEndOnRef.current = endOn;
+            stateRef.current.sn2Drag?.onEndOnChange?.(endOn);
+          }
+          if (axisInfo) {
+            ringEl.style.opacity = '1';
+            ringEl.classList.toggle('is-dragging', dragStateRef.current.phase === 'dragging');
+            ringEl.style.transform = `translate3d(${axisInfo.nuP[0].toFixed(1)}px, ${axisInfo.nuP[1].toFixed(1)}px, 0) translate(-50%, -50%)`;
+          } else {
+            ringEl.style.opacity = '0';
+          }
+        } else {
+          ringEl.style.opacity = '0';
+          if (lastEndOnRef.current) {
+            lastEndOnRef.current = false;
+            stateRef.current.sn2Drag?.onEndOnChange?.(false);
+          }
+        }
+      }
 
       // 1. Adaptive calibrated scale bar (ALWAYS true pixel width for chosen physical interval!)
       const barEl = scaleBarFillRef.current;
@@ -1018,6 +1370,15 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
 
     return () => {
       cancelAnimationFrame(rafId);
+      endActiveDrag(true);
+      controls.removeEventListener('start', onControlsStart);
+      renderer.domElement.removeEventListener('pointerdown', onCapturePointerDown, { capture: true });
+      renderer.domElement.removeEventListener('pointermove', onCapturePointerMove, { capture: true });
+      renderer.domElement.removeEventListener('pointerup', onCapturePointerUp, { capture: true });
+      renderer.domElement.removeEventListener('pointercancel', onCapturePointerCancel, { capture: true });
+      renderer.domElement.removeEventListener('lostpointercapture', onLostPointerCapture);
+      window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener('keydown', onWindowKeyDown);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
       resizeObserver.disconnect();
@@ -1425,6 +1786,11 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
     }
   }, [reaction, angleSpecs]);
 
+  // Cancel any active reaction drag when reaction changes or drawing mode activates
+  useEffect(() => {
+    dragCancelRef.current?.();
+  }, [reaction.id, drawingActive]);
+
   useEffect(() => {
     const container = containerRef.current;
     const aspect = container ? container.clientWidth / Math.max(1, container.clientHeight) : 1.4;
@@ -1720,6 +2086,9 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
     <div className="viewport-canvas-wrap" ref={containerRef}>
       {/* Offset Engineering-Style SVG Dimension Lines (├────────┤) clear of reacting center C* */}
       <svg className="dimension-svg" ref={dimSvgRef} aria-hidden="true" />
+
+      {/* Quiet vermilion drag ring tracking the eligible SN2 nucleophile */}
+      <div className="sn2-drag-ring" ref={dragRingRef} aria-hidden="true" />
 
       <div className="viewport-labels" ref={labelLayerRef} aria-hidden="true">
         {visibleLabels.map((atom) => {

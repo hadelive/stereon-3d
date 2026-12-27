@@ -18,6 +18,8 @@ import { Vec3 } from '../chemistry/types';
 interface MoleculeExplorerProps {
   locale: Locale;
   presentMode: boolean;
+  drawingActive?: boolean;
+  onViewportChange?: () => void;
   overlay?: React.ReactNode;
 }
 
@@ -86,6 +88,8 @@ function createExplorerFloorGrid(halfExtent = 8): THREE.LineSegments {
 export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
   locale,
   presentMode,
+  drawingActive = false,
+  onViewportChange,
   overlay
 }) => {
   const [query, setQuery] = useState<string>('Caffeine');
@@ -127,6 +131,10 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
 
   const stateRef = useRef({ showLabels, autoRotate, molecule });
   stateRef.current = { showLabels, autoRotate, molecule };
+  const drawingActiveRef = useRef(drawingActive);
+  drawingActiveRef.current = drawingActive;
+  const onViewportChangeRef = useRef(onViewportChange);
+  onViewportChangeRef.current = onViewportChange;
 
   const loadByQuery = async (raw: string, modeOverride?: QueryMode) => {
     const clean = raw.trim();
@@ -233,6 +241,8 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
     controls.maxDistance = 45;
     controls.update();
     controlsRef.current = controls;
+    const onControlsStart = () => onViewportChangeRef.current?.();
+    controls.addEventListener('start', onControlsStart);
 
     scene.add(new THREE.HemisphereLight(0xfffdf8, 0xd4cdc0, 1.12));
     const key = new THREE.DirectionalLight(0xfff9ee, 1.75);
@@ -339,9 +349,12 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
 
     const animate = () => {
       raf = requestAnimationFrame(animate);
-      controls.autoRotate = stateRef.current.autoRotate;
-      controls.autoRotateSpeed = 0.85;
-      controls.update();
+      controls.enabled = !drawingActiveRef.current;
+      if (!drawingActiveRef.current) {
+        controls.autoRotate = stateRef.current.autoRotate;
+        controls.autoRotateSpeed = 0.85;
+        controls.update();
+      }
 
       const camDist = camera.position.distanceTo(controls.target);
       if (scene.fog instanceof THREE.Fog) {
@@ -421,6 +434,7 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
       renderer.domElement.removeEventListener('pointerdown', onDown);
       renderer.domElement.removeEventListener('pointerup', onUp);
       ro.disconnect();
+      controls.removeEventListener('start', onControlsStart);
       controls.dispose();
       renderer.dispose();
       floorGeo.dispose();

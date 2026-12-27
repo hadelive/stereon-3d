@@ -50,6 +50,13 @@ export const GeometryPanel: React.FC<GeometryPanelProps> = ({
     }
   });
   const activeStage = reaction.stages[activeIdx];
+  const stageCopy = localized.stageDetails?.[activeIdx];
+  const stageHybridization = stageCopy?.hybridization ?? activeStage.hybridization;
+  const stageStereochemistry = stageCopy?.stereochemistry ?? activeStage.stereochemistry;
+  const stageExplanation = stageCopy?.explanation ?? activeStage.explanation;
+  const refDomain = localized.reference?.domain ?? reaction.reference.domain;
+  const refPrinciple = localized.reference?.principle ?? reaction.reference.principle;
+  const refNote = localized.reference?.bondTheoryNote ?? reaction.reference.bondTheoryNote;
   const readouts = reaction.readouts.slice(0, 4);
 
   return (
@@ -75,9 +82,9 @@ export const GeometryPanel: React.FC<GeometryPanelProps> = ({
         </div>
 
         <p className="body-copy-sm">
-          <strong className="inline-strong">{activeStage.hybridization}</strong>
+          <strong className="inline-strong">{stageHybridization}</strong>
           {' — '}
-          {activeStage.stereochemistry}
+          {stageStereochemistry}
         </p>
 
         {reaction.provenance && (
@@ -101,7 +108,7 @@ export const GeometryPanel: React.FC<GeometryPanelProps> = ({
 
         <div className="details-content">
           <p className="body-copy-sm">{localized.keyInsight}</p>
-          <p className="body-copy-sm">{activeStage.explanation}</p>
+          <p className="body-copy-sm">{stageExplanation}</p>
 
           {reaction.orbitals.length > 0 && (
             <>
@@ -123,7 +130,9 @@ export const GeometryPanel: React.FC<GeometryPanelProps> = ({
                 {reaction.orbitals.map((orb) => (
                   <div key={orb.id} className="orbital-entry">
                     <div className="orbital-name">{orb.label}</div>
-                    <p className="body-copy-sm">{orb.description}</p>
+                    <p className="body-copy-sm">
+                      {localized.orbitalDescriptions?.[orb.id] ?? orb.description}
+                    </p>
                   </div>
                 ))}
               </div>
@@ -131,9 +140,9 @@ export const GeometryPanel: React.FC<GeometryPanelProps> = ({
           )}
 
           <div className="citation">
-            <span className="citation-book">{reaction.reference.domain}</span>
-            <span className="citation-chapter">{reaction.reference.principle}</span>
-            <p className="body-copy-sm">{reaction.reference.bondTheoryNote}</p>
+            <span className="citation-book">{refDomain}</span>
+            <span className="citation-chapter">{refPrinciple}</span>
+            <p className="body-copy-sm">{refNote}</p>
           </div>
         </div>
       </details>

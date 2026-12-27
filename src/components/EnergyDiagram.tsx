@@ -7,6 +7,11 @@ interface EnergyDiagramProps {
   reaction: ReactionMechanism;
   locale: Locale;
   strings: UiStrings;
+  energyLabels?: {
+    reactantLabel: string;
+    tsLabel: string;
+    productLabel: string;
+  };
   t: number;
   onChangeT: (nextT: number) => void;
 }
@@ -22,6 +27,7 @@ export const EnergyDiagram: React.FC<EnergyDiagramProps> = ({
   reaction,
   locale,
   strings,
+  energyLabels,
   t,
   onChangeT
 }) => {
@@ -188,10 +194,16 @@ export const EnergyDiagram: React.FC<EnergyDiagramProps> = ({
         onKeyDown={(e) => {
           if (e.key === 'ArrowRight') {
             e.preventDefault();
-            onChangeT(clamp(t + 0.05, 0, 1));
+            onChangeT(clamp(t + 0.04, 0, 1));
           } else if (e.key === 'ArrowLeft') {
             e.preventDefault();
-            onChangeT(clamp(t - 0.05, 0, 1));
+            onChangeT(clamp(t - 0.04, 0, 1));
+          } else if (e.key === 'Home') {
+            e.preventDefault();
+            onChangeT(0);
+          } else if (e.key === 'End') {
+            e.preventDefault();
+            onChangeT(1);
           }
         }}
       >
@@ -243,10 +255,10 @@ export const EnergyDiagram: React.FC<EnergyDiagramProps> = ({
         )}
 
         <text x={PAD_L + 2} y={H - 10} textAnchor="start" className="energy-stage-text">
-          {reaction.energy.reactantLabel}
+          {energyLabels?.reactantLabel ?? reaction.energy.reactantLabel}
         </text>
         <text x={W - PAD_R} y={H - 10} textAnchor="end" className="energy-stage-text">
-          {reaction.energy.productLabel}
+          {energyLabels?.productLabel ?? reaction.energy.productLabel}
         </text>
 
         <line x1={curX} y1={curY} x2={curX} y2={H - PAD_B} className="energy-cursor-line" />

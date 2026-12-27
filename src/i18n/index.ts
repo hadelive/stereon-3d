@@ -10,6 +10,16 @@ export interface UiStrings {
   drawTool: string;
   drawClear: string;
   drawHint: string;
+  drawCanvasLabel: string;
+  drawClearedNotice: string;
+  dragNucleophileCue: string;
+  sideViewAction: string;
+  stericBlockedBadge: string;
+  noSn2ActionNote: string;
+  recoilLabel: string;
+  tryAgainLabel: string;
+  undoLabel: string;
+  substrateLabel: string;
   orbitals: string;
   vdwShell: string;
   labels: string;
@@ -85,6 +95,16 @@ export const UI_STRINGS: Record<Locale, UiStrings> = {
     drawTool: 'Bút vẽ',
     drawClear: 'Xoá nét',
     drawHint: 'Chế độ bút vẽ đang bật — vẽ mũi tên hoặc khoanh vùng trực tiếp lên 3D',
+    drawCanvasLabel: 'Lớp bút vẽ chú thích trên mô hình 3D',
+    drawClearedNotice: 'Đã xoá nét vẽ do khung hình 3D vừa thay đổi',
+    dragNucleophileCue: 'Kéo tác nhân về phía C',
+    sideViewAction: 'Góc nhìn bên',
+    stericBlockedBadge: 'Bị cản trở lập thể',
+    noSn2ActionNote: 'Không xảy ra phản ứng SN2',
+    recoilLabel: 'Bật ngược',
+    tryAgainLabel: 'Thử lại',
+    undoLabel: 'Hoàn tác',
+    substrateLabel: 'Cơ chất',
     orbitals: 'Orbital',
     vdwShell: 'Vỏ vdW',
     labels: 'Nhãn',
@@ -158,6 +178,16 @@ export const UI_STRINGS: Record<Locale, UiStrings> = {
     drawTool: 'Annotate',
     drawClear: 'Clear Ink',
     drawHint: 'Annotation mode active — sketch curved arrows or callouts directly over the 3D scene',
+    drawCanvasLabel: '3D scene annotation canvas',
+    drawClearedNotice: 'Annotations cleared after the 3D view changed',
+    dragNucleophileCue: 'Drag the nucleophile toward C',
+    sideViewAction: 'Side view',
+    stericBlockedBadge: 'Sterically blocked',
+    noSn2ActionNote: 'No SN2 substitution',
+    recoilLabel: 'Recoil',
+    tryAgainLabel: 'Try again',
+    undoLabel: 'Undo',
+    substrateLabel: 'Substrate',
     orbitals: 'Orbitals',
     vdwShell: 'vdW Shell',
     labels: 'Labels',
@@ -223,13 +253,32 @@ export const UI_STRINGS: Record<Locale, UiStrings> = {
   }
 };
 
+export interface ReactionStageCopy {
+  hybridization: string;
+  stereochemistry: string;
+  explanation: string;
+}
+
 export interface ReactionLocaleText {
   shortTitle: string;
   title: string;
   category: string;
+  equation?: string;
   summary: string;
   keyInsight: string;
   stageNames: [string, string, string];
+  stageDetails?: ReactionStageCopy[];
+  orbitalDescriptions?: Record<string, string>;
+  energyLabels?: {
+    reactantLabel: string;
+    tsLabel: string;
+    productLabel: string;
+  };
+  reference?: {
+    domain: string;
+    principle: string;
+    bondTheoryNote: string;
+  };
 }
 
 export const REACTION_TRANSLATIONS: Record<string, Record<Locale, ReactionLocaleText>> = {

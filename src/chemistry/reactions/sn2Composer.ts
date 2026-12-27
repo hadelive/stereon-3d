@@ -10,6 +10,7 @@ import {
   subVec3,
   tetrahedralTriad
 } from '../math';
+import type { Locale, ReactionLocaleText } from '../../i18n';
 
 export type Sn2SubstrateId = 'methyl' | 'ethyl' | 'secbutyl' | 'tbutyl';
 export type Sn2LeavingId = 'Cl' | 'Br' | 'I';
@@ -39,12 +40,36 @@ const NU_DATA: Record<
 
 const SUB_DATA: Record<
   Sn2SubstrateId,
-  { name: string; relEa: number; stereoNote: string; isChiral: boolean }
+  { name: string; relEa: number; stereoNote: string; stereoNoteEn: string; isChiral: boolean }
 > = {
-  methyl: { name: 'CH₃', relEa: -18, stereoNote: 'Không cản trở lập thể (tâm không bất đối)', isChiral: false },
-  ethyl: { name: 'CH₃CH₂', relEa: -6, stereoNote: 'Cơ chất bậc 1 — tấn công phía sau thuận lợi (không bất đối)', isChiral: false },
-  secbutyl: { name: '(R)-2-butyl', relEa: 0, stereoNote: 'Tâm bất đối nghịch đảo không gian Walden', isChiral: true },
-  tbutyl: { name: '(CH₃)₃C', relEa: 95, stereoNote: 'Ba nhóm CH₃ bít kín hướng 180° — SN2 bị khóa lập thể', isChiral: false }
+  methyl: {
+    name: 'CH₃',
+    relEa: -18,
+    stereoNote: 'Không cản trở lập thể (tâm không bất đối)',
+    stereoNoteEn: 'No steric hindrance (achiral carbon center)',
+    isChiral: false
+  },
+  ethyl: {
+    name: 'CH₃CH₂',
+    relEa: -6,
+    stereoNote: 'Cơ chất bậc 1 — tấn công phía sau thuận lợi (không bất đối)',
+    stereoNoteEn: 'Primary substrate — accessible backside trajectory (achiral)',
+    isChiral: false
+  },
+  secbutyl: {
+    name: '(R)-2-butyl',
+    relEa: 0,
+    stereoNote: 'Tâm bất đối nghịch đảo không gian Walden',
+    stereoNoteEn: 'Stereogenic center undergoing Walden inversion',
+    isChiral: true
+  },
+  tbutyl: {
+    name: '(CH₃)₃C',
+    relEa: 95,
+    stereoNote: 'Ba nhóm CH₃ bít kín hướng 180° — SN2 bị khóa lập thể',
+    stereoNoteEn: 'Three methyl groups block the 180° corridor — SN2 is sterically blocked',
+    isChiral: false
+  }
 };
 
 /**
@@ -82,13 +107,16 @@ export function buildSn2Mechanism(recipe: Sn2Recipe): ReactionMechanism {
 
   const nuPos = (t: number): Vec3 =>
     isBlocked
-      ? bezier3([-3.95, 0, 0], [-2.95, 0, 0], [-3.85, 0, 0], t, tsT)
+      ? bezier3([-3.95, 0, 0], [-2.95, 0, 0], [-3.95, 0, 0], t, tsT)
       : bezier3([-3.75, 0, 0], [-nu.tsLen, 0, 0], [-(nu.bondLen + 0.08), 0, 0], t, tsT);
 
-  const lgPos = (t: number): Vec3 =>
-    isBlocked
-      ? bezier3([lg.bondLen + 0.08, 0, 0], [lg.bondLen + 0.14, 0, 0], [lg.bondLen + 0.08, 0, 0], t, tsT)
-      : bezier3([lg.bondLen + 0.08, 0, 0], [lg.tsLen, 0, 0], [3.95, 0, 0], t, tsT);
+  const lgPos = (t: number): Vec3 => {
+    if (isBlocked) {
+      const c = cPos(t);
+      return [c[0] + lg.bondLen, c[1], c[2]];
+    }
+    return bezier3([lg.bondLen + 0.08, 0, 0], [lg.tsLen, 0, 0], [3.95, 0, 0], t, tsT);
+  };
 
   const atoms: AtomSpec[] = [
     {
@@ -117,22 +145,32 @@ export function buildSn2Mechanism(recipe: Sn2Recipe): ReactionMechanism {
     }
   ];
 
-  const bonds: BondSpec[] = [
-    {
-      id: 'b_nu_form',
-      from: 'nu_atom',
-      to: 'c_star',
-      kind: 'forming',
-      order: (t) => (isBlocked ? 0 : smoothstep(0.12, 0.88, t))
-    },
-    {
-      id: 'b_lg_break',
-      from: 'c_star',
-      to: 'lg',
-      kind: 'breaking',
-      order: (t) => (isBlocked ? 1 : 1 - smoothstep(0.12, 0.88, t))
-    }
-  ];
+  const bonds: BondSpec[] = isBlocked
+    ? [
+        {
+          id: 'b_lg_intact',
+          from: 'c_star',
+          to: 'lg',
+          kind: 'covalent',
+          order: () => 1
+        }
+      ]
+    : [
+        {
+          id: 'b_nu_form',
+          from: 'nu_atom',
+          to: 'c_star',
+          kind: 'forming',
+          order: (t) => smoothstep(0.12, 0.88, t)
+        },
+        {
+          id: 'b_lg_break',
+          from: 'c_star',
+          to: 'lg',
+          kind: 'breaking',
+          order: (t) => 1 - smoothstep(0.12, 0.88, t)
+        }
+      ];
 
   if (recipe.nucleophile === 'OH' || recipe.nucleophile === 'SH') {
     const tailLen = recipe.nucleophile === 'OH' ? 0.96 : 1.34;
@@ -270,7 +308,9 @@ export function buildSn2Mechanism(recipe: Sn2Recipe): ReactionMechanism {
         id: 'orb_homo_nu',
         kind: 'HOMO',
         label: `HOMO: n(${nu.formula})`,
-        description: `Cặp electron tự do trên ${nu.formula} tiến dọc trục 180° vào thùy sau của σ*(C–${recipe.leaving}).`,
+        description: isBlocked
+          ? `Cặp electron tự do trên ${nu.formula} hướng dọc trục 180° nhưng bị 3 nhóm CH₃ chắn lối, không thể xen phủ hiệu quả với σ*(C–${recipe.leaving}).`
+          : `Cặp electron tự do trên ${nu.formula} tiến dọc trục 180° vào thùy sau của σ*(C–${recipe.leaving}).`,
         lobes: (t) => {
           const o = nuPos(t);
           const fade = isBlocked ? 0.9 : 1 - smoothstep(0.55, 0.92, t);
@@ -289,7 +329,9 @@ export function buildSn2Mechanism(recipe: Sn2Recipe): ReactionMechanism {
         id: 'orb_lumo_sigma_star',
         kind: 'LUMO',
         label: `LUMO: σ*(C–${recipe.leaving})`,
-        description: `Thùy lớn phía sau của σ*(C–${recipe.leaving}) xen phủ đồng pha với HOMO ${nu.formula}.`,
+        description: isBlocked
+          ? `Thùy sau của σ*(C–${recipe.leaving}) bị bọc kín bởi vỏ Van der Waals của 3 nhóm CH₃ — không hình thành tương tác xen phủ hiệu quả.`
+          : `Thùy lớn phía sau của σ*(C–${recipe.leaving}) xen phủ đồng pha với HOMO ${nu.formula}.`,
         lobes: (t) => {
           const c = cPos(t);
           const br = lgPos(t);
@@ -448,6 +490,133 @@ export function buildSn2Mechanism(recipe: Sn2Recipe): ReactionMechanism {
       origin: 'illustrated',
       labelVi: 'Mô hình minh hoạ định tính',
       labelEn: 'Qualitative illustrated model'
+    }
+  };
+}
+
+/**
+ * Generates recipe-specific Vietnamese or English instructional copy without rebuilding the 3D scene.
+ */
+export function getSn2LocalizedCopy(recipe: Sn2Recipe, locale: Locale): ReactionLocaleText {
+  const lg = LG_DATA[recipe.leaving];
+  const nu = NU_DATA[recipe.nucleophile];
+  const sub = SUB_DATA[recipe.substrate];
+  const isBlocked = recipe.substrate === 'tbutyl';
+  const isIdentity = recipe.nucleophile === 'I' && recipe.leaving === 'I';
+  const reactantName = `${sub.name}–${recipe.leaving}`;
+
+  if (locale === 'en') {
+    const productName = sub.isChiral
+      ? `2-butyl–${nu.productSuffix} (inverted)`
+      : `${sub.name}–${nu.productSuffix}`;
+    return {
+      shortTitle: 'SN2',
+      title: isBlocked
+        ? 'SN2 Steric Blocking — Tertiary Substrate'
+        : 'SN2 Substitution & Walden Inversion',
+      category: 'Nucleophilic Substitution',
+      equation: isBlocked
+        ? `${nu.formula} + ${reactantName} ↛ (Sterically blocked)`
+        : `${nu.formula} + ${reactantName} → ${productName} + ${recipe.leaving}⁻`,
+      summary: isBlocked
+        ? `Three methyl groups wall off the 180° backside corridor to σ*(C–${recipe.leaving}), preventing ${nu.formula} from reaching bonding distance.`
+        : `${nu.formula} approaches 180° opposite the C–${recipe.leaving} bond into the σ*(C–${recipe.leaving}) antibonding lobe, inverting the three substituents through a planar transition state.`,
+      keyInsight: isBlocked
+        ? `Backside overlap with σ*(C–${recipe.leaving}) is physically inaccessible: the van der Waals shells of three methyl groups force ${nu.formula} to recoil without breaking C–${recipe.leaving}.`
+        : `Backside attack is dictated by orbital symmetry: the large rear lobe of LUMO σ*(C–${recipe.leaving}) overlaps constructively with the ${nu.formula} lone pair without hitting a node.`,
+      stageNames: isBlocked
+        ? ['Reactants', 'Steric clash', 'Recoil']
+        : ['Reactants', 'TS ‡', 'Products'],
+      stageDetails: isBlocked
+        ? [
+            {
+              hybridization: `Tetrahedral 3° C · ${sub.stereoNoteEn}`,
+              stereochemistry: `${nu.formula} + ${reactantName}`,
+              explanation: `${nu.formula} lines up 180° behind the C–${recipe.leaving} bond, but three methyl groups shield the central carbon.`
+            },
+            {
+              hybridization: 'Severe steric obstruction — no 5-coordinate TS',
+              stereochemistry: 'Three CH₃ van der Waals shells block approach',
+              explanation: `Turn on vdW Shell to see how the three methyl groups seal the 180° corridor. ${nu.formula} cannot form a bond and recoils (tertiary substrates instead favor E2 or SN1 depending on conditions).`
+            },
+            {
+              hybridization: 'Tetrahedral 3° C unchanged',
+              stereochemistry: `${nu.formula} + ${reactantName} (no SN2 substitution)`,
+              explanation: `The C–${recipe.leaving} bond remains intact at ${lg.bondLen.toFixed(2)} Å and no SN2 product forms.`
+            }
+          ]
+        : [
+            {
+              hybridization: `Tetrahedral C (109.5°) · ${sub.stereoNoteEn}`,
+              stereochemistry: `${nu.formula} + ${reactantName}`,
+              explanation: `${nu.formula} approaches along the 180° axis directly opposite the C–${recipe.leaving} bond.`
+            },
+            {
+              hybridization: '5-coordinate trigonal-bipyramidal TS (planar equatorial groups)',
+              stereochemistry: isIdentity
+                ? 'Symmetric identity transition state (ΔE = 0)'
+                : `Partial ${nu.element}···C formation synchronized with C···${recipe.leaving} cleavage`,
+              explanation: `The qualitative barrier depends on crowding on ${sub.name}, nucleophilicity of ${nu.formula}, leaving ability of ${recipe.leaving}⁻, and solvent.`
+            },
+            {
+              hybridization: 'Tetrahedral C (109.5°)',
+              stereochemistry: sub.isChiral
+                ? `${productName} + ${recipe.leaving}⁻ (Walden inversion)`
+                : `${productName} + ${recipe.leaving}⁻`,
+              explanation: `Umbrella inversion completes with a stable C–${nu.element} bond (${nu.bondLen.toFixed(2)} Å) as ${recipe.leaving}⁻ departs.`
+            }
+          ],
+      orbitalDescriptions: {
+        orb_homo_nu: isBlocked
+          ? `The ${nu.formula} lone pair aims along the 180° axis, but three methyl groups block effective overlap with σ*(C–${recipe.leaving}).`
+          : `The lone pair on ${nu.formula} approaches along the 180° axis into the backside lobe of σ*(C–${recipe.leaving}).`,
+        orb_lumo_sigma_star: isBlocked
+          ? `The rear lobe of σ*(C–${recipe.leaving}) is enclosed by three methyl van der Waals shells, preventing productive overlap.`
+          : `The large rear lobe of σ*(C–${recipe.leaving}) overlaps in phase with the ${nu.formula} HOMO.`
+      },
+      energyLabels: {
+        reactantLabel: `${nu.formula} + R${recipe.leaving}`,
+        tsLabel: isBlocked ? 'Steric clash' : `[${nu.element}···C···${recipe.leaving}]‡`,
+        productLabel: isBlocked ? 'Recoil (↛)' : `R${nu.productSuffix} + ${recipe.leaving}⁻`
+      },
+      reference: {
+        domain: 'Organic Mechanisms · Nucleophilic Substitution',
+        principle: isBlocked
+          ? 'Steric hindrance of 180° backside approach'
+          : 'Concerted 180° backside attack (HOMO → σ*) & Walden inversion',
+        bondTheoryNote: isBlocked
+          ? `Tertiary substrates prevent ${nu.formula} from accessing the rear σ*(C–${recipe.leaving}) lobe; the C–${recipe.leaving} bond stays intact.`
+          : `Bond formation (${nu.element}–C) and cleavage (C–${recipe.leaving}) occur in one concerted step through a planar equatorial transition state.`
+      }
+    };
+  }
+
+  const productNameVi = sub.isChiral
+    ? `2-butyl–${nu.productSuffix} (nghịch đảo)`
+    : `${sub.name}–${nu.productSuffix}`;
+
+  return {
+    shortTitle: 'SN2',
+    title: isBlocked
+      ? 'Khóa lập thể SN2 trên cơ chất bậc 3'
+      : 'Thế nucleophile SN2 và nghịch đảo Walden',
+    category: 'Thế nucleophile',
+    equation: isBlocked
+      ? `${nu.formula} + ${reactantName} ↛ (Khóa lập thể SN2)`
+      : `${nu.formula} + ${reactantName} → ${productNameVi} + ${recipe.leaving}⁻`,
+    summary: isBlocked
+      ? `Ba nhóm CH₃ bít kín hành lang 180° hướng vào σ*(C–${recipe.leaving}), khiến ${nu.formula} bị cản trở lập thể và bật ngược trở ra.`
+      : `Tác nhân nucleophile ${nu.formula} tấn công từ phía sau (180°) vào orbital phản liên kết σ*(C–${recipe.leaving}), đẩy 3 nhóm thế lật ngược qua trạng thái chuyển tiếp phẳng.`,
+    keyInsight: isBlocked
+      ? `Vỏ Van der Waals của 3 nhóm CH₃ che kín thùy sau của σ*(C–${recipe.leaving}), làm ${nu.formula} không thể tiếp cận đủ gần để tạo liên kết và giữ nguyên liên kết C–${recipe.leaving}.`
+      : `Tấn công phía sau (backside attack) là bắt buộc vì thùy lớn của orbital LUMO σ*(C–${recipe.leaving}) nằm đối diện liên kết C–${recipe.leaving}, xen phủ đồng pha với HOMO ${nu.formula}.`,
+    stageNames: isBlocked
+      ? ['Chất đầu', 'Cản trở vdW', 'Bật ngược']
+      : ['Chất đầu', 'TS ‡', 'Sản phẩm'],
+    energyLabels: {
+      reactantLabel: `${nu.formula} + R${recipe.leaving}`,
+      tsLabel: isBlocked ? 'Va chạm lập thể' : `[${nu.element}···C···${recipe.leaving}]‡`,
+      productLabel: isBlocked ? 'Bật ngược (↛)' : `R${nu.productSuffix} + ${recipe.leaving}⁻`
     }
   };
 }
