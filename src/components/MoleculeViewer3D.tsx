@@ -22,112 +22,132 @@ interface MoleculeViewer3DProps {
   resetSignal: number;
 }
 
-function computeTrajectoryBounds(reaction: ReactionMechanism): {
-  center: THREE.Vector3;
-  radius: number;
-  minY: number;
-} {
-  const min = new THREE.Vector3(Infinity, Infinity, Infinity);
-  const max = new THREE.Vector3(-Infinity, -Infinity, -Infinity);
-  const sampleTs = [0, 0.25, reaction.energy.tsT, 0.75, 1];
+const UP = new THREE.Vector3(0, 1, 0);
+const REACTING_ROLES = new Set(['center', 'nucleophile', 'leaving', 'electrophile', 'catalyst']);
 
-  for (const st of sampleTs) {
-    for (const atom of reaction.atoms) {
-      const p = atom.pos(st);
-      const r = getReactionElementStyle(atom.element).radius;
-      min.x = Math.min(min.x, p[0] - r);
-      min.y = Math.min(min.y, p[1] - r);
-      min.z = Math.min(min.z, p[2] - r);
-      max.x = Math.max(max.x, p[0] + r);
-      max.y = Math.max(max.y, p[1] + r);
-      max.z = Math.max(max.z, p[2] + r);
+/**
+ * Adaptive physical scale bar interval (0.2 / 0.5 / 1 / 2 / 5 / 10 Å):
+ * ALWAYS renders the exact true projected pixel width for the displayed interval (zero clamping lie!).
+ */
+function chooseAdaptiveScaleBar(pxPerAngstrom: number): { widthPx: number; label: string } {
+  const candidates = [0.2, 0.5, 1, 2, 5, 10];
+  let best = candidates[2];
+  let bestScore = Infinity;
+  for (const c of candidates) {
+    const px = c * pxPerAngstrom;
+    const penalty = px < 36 || px > 136 ? 1000 : 0;
+    const score = Math.abs(px - 76) + penalty;
+    if (score < bestScore) {
+      bestScore = score;
+      best = c;
     }
   }
-
-  if (!Number.isFinite(min.x)) {
-    return { center: new THREE.Vector3(), radius: 3.0, minY: -2.0 };
-  }
-
-  const center = new THREE.Vector3().addVectors(min, max).multiplyScalar(0.5);
-  const size = new THREE.Vector3().subVectors(max, min);
-  const radius = Math.max(2.2, size.length() * 0.5);
-  return { center, radius, minY: min.y };
-}
-
-function getCameraPose(
-  reaction: ReactionMechanism,
-  preset: CameraPreset,
-  aspect: number
-): { pos: Vec3; target: Vec3; maxDist: number } {
-  const baseId = reaction.id.startsWith('sn2-walden') ? 'sn2-walden' : reaction.id;
-  const bounds = computeTrajectoryBounds(reaction);
-
-  let rawPos: Vec3 = reaction.cameraPosition;
-  let rawTarget: Vec3 = reaction.cameraTarget;
-
-  if (preset === 'newman') {
-    if (baseId === 'e2-antiperiplanar') {
-      rawPos = [-6.8, 0.08, 0.08];
-      rawTarget = [0, 0, 0];
-    } else if (baseId === 'aldol-zimmerman-traxler') {
-      rawPos = [-4.8, -2.1, 4.9];
-      rawTarget = [0.45, -0.05, 0.9];
-    } else if (baseId === 'carbonyl-burgi-dunitz') {
-      rawPos = [-2.9, 0.15, -6.6];
-      rawTarget = [-0.35, -0.1, -0.6];
-    } else if (baseId === 'diels-alder-endo') {
-      rawPos = [0.1, 8.6, 0.8];
-      rawTarget = [0, 0, -0.2];
-    } else if (baseId === 'pt-square-planar') {
-      rawPos = [0.2, 0.15, 9.2];
-      rawTarget = [0.1, 0, 0];
-    } else {
-      rawPos = [-8.2, 0.25, 0.35];
-      rawTarget = [0, 0, 0];
-    }
-  } else if (preset === 'orbital') {
-    if (baseId === 'sn2-walden') {
-      rawPos = [0, 0.2, 9.0];
-      rawTarget = [0, -0.2, 0];
-    } else if (baseId === 'e2-antiperiplanar') {
-      rawPos = [0, 0.2, 9.2];
-      rawTarget = [0, 0.1, 0];
-    } else if (baseId === 'diels-alder-endo') {
-      rawPos = [8.4, 0.3, 0.4];
-      rawTarget = [0, 0, -0.2];
-    } else if (baseId === 'carbonyl-burgi-dunitz') {
-      rawPos = [0.1, 0.7, 8.0];
-      rawTarget = [-0.15, 0.3, -0.2];
-    } else if (baseId === 'aldol-zimmerman-traxler') {
-      rawPos = [0.2, 1.4, 9.6];
-      rawTarget = [0.2, -0.2, 0.1];
-    }
-  }
-
-  // Fit distance cleanly for narrow viewports so outer atoms never clip
-  const fovRad = (38 * Math.PI) / 180;
-  const hFov = 2 * Math.atan(Math.tan(fovRad / 2) * Math.max(0.55, aspect));
-  const limitingHalfFov = Math.min(fovRad / 2, hFov / 2);
-  const minFitDist = (bounds.radius * 1.18) / Math.sin(limitingHalfFov);
-
-  const tVec = new THREE.Vector3(...rawTarget);
-  const pVec = new THREE.Vector3(...rawPos);
-  const offset = new THREE.Vector3().subVectors(pVec, tVec);
-  const curDist = offset.length();
-  const desiredDist = Math.max(curDist, minFitDist);
-  if (curDist > 1e-4 && desiredDist > curDist) {
-    offset.normalize().multiplyScalar(desiredDist);
-    pVec.copy(tVec).add(offset);
-  }
-
   return {
-    pos: [pVec.x, pVec.y, pVec.z],
-    target: [tVec.x, tVec.y, tVec.z],
-    maxDist: Math.max(22, bounds.radius * 5.2)
+    widthPx: best * pxPerAngstrom,
+    label: `${best.toFixed(1)} Å`
   };
 }
 
-const UP = new THREE.Vector3(0, 1, 0);
+function getRawCameraPose(reaction: ReactionMechanism, preset: CameraPreset): { pos: Vec3; target: Vec3 } {
+  const baseId = reaction.id.startsWith('sn2-walden') ? 'sn2-walden' : reaction.id;
+  if (preset === 'newman') {
+    if (baseId === 'e2-antiperiplanar') return { pos: [-6.8, 0.08, 0.08], target: [0, 0, 0] };
+    if (baseId === 'aldol-zimmerman-traxler') return { pos: [-4.8, -2.1, 4.9], target: [0.45, -0.05, 0.9] };
+    if (baseId === 'carbonyl-burgi-dunitz') return { pos: [-2.9, 0.15, -6.6], target: [-0.35, -0.1, -0.6] };
+    if (baseId === 'diels-alder-endo') return { pos: [0.1, 8.6, 0.8], target: [0, 0, -0.2] };
+    if (baseId === 'pt-square-planar') return { pos: [0.2, 0.15, 9.2], target: [0.1, 0, 0] };
+    return { pos: [-8.2, 0.25, 0.35], target: [0, 0, 0] };
+  }
+  if (preset === 'orbital') {
+    if (baseId === 'sn2-walden') return { pos: [0, 0.2, 9.0], target: [0, -0.2, 0] };
+    if (baseId === 'e2-antiperiplanar') return { pos: [0, 0.2, 9.2], target: [0, 0.1, 0] };
+    if (baseId === 'diels-alder-endo') return { pos: [8.4, 0.3, 0.4], target: [0, 0, -0.2] };
+    if (baseId === 'carbonyl-burgi-dunitz') return { pos: [0.1, 0.7, 8.0], target: [-0.15, 0.3, -0.2] };
+    if (baseId === 'aldol-zimmerman-traxler') return { pos: [0.2, 1.4, 9.6], target: [0.2, -0.2, 0.1] };
+  }
+  return { pos: reaction.cameraPosition, target: reaction.cameraTarget };
+}
+
+/**
+ * Projected Adaptive Camera Framing:
+ * Projects every trajectory atom sphere into camera-local (right, up, forward) coordinates
+ * across the entire reaction path so elongated reactions fill ~68-74% of viewport width
+ * (much larger & sharper on mobile/tablet) without clipping any atom at any t in [0, 1].
+ */
+function computeProjectedCameraPose(
+  reaction: ReactionMechanism,
+  preset: CameraPreset,
+  aspect: number
+): { pos: Vec3; target: Vec3; maxDist: number; minY: number } {
+  const raw = getRawCameraPose(reaction, preset);
+  const tVec = new THREE.Vector3(...raw.target);
+  const pVec = new THREE.Vector3(...raw.pos);
+  const viewDir = new THREE.Vector3().subVectors(pVec, tVec).normalize();
+  const camRight = new THREE.Vector3().crossVectors(UP, viewDir);
+  if (camRight.lengthSq() < 1e-4) camRight.set(1, 0, 0);
+  camRight.normalize();
+  const camUp = new THREE.Vector3().crossVectors(viewDir, camRight).normalize();
+
+  const sampleTs = [0, 0.18, 0.35, reaction.energy.tsT, 0.68, 0.85, 1];
+  let minR = Infinity;
+  let maxR = -Infinity;
+  let minU = Infinity;
+  let maxU = -Infinity;
+  let maxTowardCam = 0;
+  let minY = Infinity;
+  const rel = new THREE.Vector3();
+
+  for (const st of sampleTs) {
+    for (const atom of reaction.atoms) {
+      const ap = atom.pos(st);
+      const rad = getReactionElementStyle(atom.element).radius + 0.18;
+      minY = Math.min(minY, ap[1] - rad);
+      rel.set(ap[0] - tVec.x, ap[1] - tVec.y, ap[2] - tVec.z);
+      const rCoord = rel.dot(camRight);
+      const uCoord = rel.dot(camUp);
+      const fCoord = rel.dot(viewDir);
+      minR = Math.min(minR, rCoord - rad);
+      maxR = Math.max(maxR, rCoord + rad);
+      minU = Math.min(minU, uCoord - rad);
+      maxU = Math.max(maxU, uCoord + rad);
+      maxTowardCam = Math.max(maxTowardCam, fCoord + rad);
+    }
+  }
+
+  if (!Number.isFinite(minR)) {
+    return { pos: raw.pos, target: raw.target, maxDist: 22, minY: -2.0 };
+  }
+
+  // Re-center target slightly in camera plane to eliminate wasted side margins
+  const centerShiftR = (minR + maxR) * 0.5;
+  const centerShiftU = (minU + maxU) * 0.5;
+  const fittedTarget = tVec
+    .clone()
+    .addScaledVector(camRight, centerShiftR * 0.55)
+    .addScaledVector(camUp, centerShiftU * 0.45);
+
+  const halfW = Math.max(1.8, (maxR - minR) * 0.5);
+  const halfH = Math.max(1.6, (maxU - minU) * 0.5);
+
+  const vFovRad = (38 * Math.PI) / 180;
+  const tanHalfV = Math.tan(vFovRad / 2);
+  const tanHalfH = tanHalfV * Math.max(0.55, aspect);
+
+  // Fill ~74% width and ~56% height (reserving space for top nav & bottom controls + offset dimension lines)
+  const distW = halfW / (tanHalfH * 0.78) + maxTowardCam * 0.55;
+  const distH = halfH / (tanHalfV * 0.58) + maxTowardCam * 0.55;
+  const desiredDist = Math.max(5.2, distW, distH);
+
+  const fittedPos = fittedTarget.clone().addScaledVector(viewDir, desiredDist);
+  const maxSpan = Math.max(halfW, halfH);
+
+  return {
+    pos: [fittedPos.x, fittedPos.y, fittedPos.z],
+    target: [fittedTarget.x, fittedTarget.y, fittedTarget.z],
+    maxDist: Math.max(22, maxSpan * 6.5),
+    minY
+  };
+}
 
 function createOrbitalLobeGeometry(): THREE.LatheGeometry {
   const pts: THREE.Vector2[] = [];
@@ -141,22 +161,38 @@ function createOrbitalLobeGeometry(): THREE.LatheGeometry {
   return new THREE.LatheGeometry(pts, 36);
 }
 
-/** Builds a whisper-quiet 1.0 Å architectural reference grid on the studio shadow floor */
-function createAngstromFloorGrid(halfExtent = 7): THREE.LineSegments {
-  const verts: number[] = [];
+/** 1.0 Å architectural floor grid with subtly accented 5.0 Å major lines */
+function createAccentedFloorGrid(halfExtent = 10): THREE.Group {
+  const grp = new THREE.Group();
+  const minorVerts: number[] = [];
+  const majorVerts: number[] = [];
+
   for (let i = -halfExtent; i <= halfExtent; i++) {
-    verts.push(i, 0, -halfExtent, i, 0, halfExtent);
-    verts.push(-halfExtent, 0, i, halfExtent, 0, i);
+    const bucket = i % 5 === 0 ? majorVerts : minorVerts;
+    bucket.push(i, 0, -halfExtent, i, 0, halfExtent);
+    bucket.push(-halfExtent, 0, i, halfExtent, 0, i);
   }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
-  const mat = new THREE.LineBasicMaterial({
-    color: 0xbcb4a4,
+
+  const minorGeo = new THREE.BufferGeometry();
+  minorGeo.setAttribute('position', new THREE.Float32BufferAttribute(minorVerts, 3));
+  const minorMat = new THREE.LineBasicMaterial({
+    color: 0xc2baa9,
     transparent: true,
-    opacity: 0.34,
+    opacity: 0.28,
     depthWrite: false
   });
-  return new THREE.LineSegments(geo, mat);
+  grp.add(new THREE.LineSegments(minorGeo, minorMat));
+
+  const majorGeo = new THREE.BufferGeometry();
+  majorGeo.setAttribute('position', new THREE.Float32BufferAttribute(majorVerts, 3));
+  const majorMat = new THREE.LineBasicMaterial({
+    color: 0xa1998a,
+    transparent: true,
+    opacity: 0.44,
+    depthWrite: false
+  });
+  grp.add(new THREE.LineSegments(majorGeo, majorMat));
+  return grp;
 }
 
 function setCylinderTransform(
@@ -180,6 +216,7 @@ interface ProjectedLabel {
   id: string;
   text: string;
   role?: string;
+  priority: boolean;
 }
 
 interface SpatialMeasureSpec {
@@ -187,6 +224,12 @@ interface SpatialMeasureSpec {
   kind: 'distance' | 'angle';
   atomIds: string[];
   accent: 'forming' | 'breaking' | 'angle' | 'neutral';
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function setAttr(el: Element, name: string, val: string | number) {
+  el.setAttribute(name, String(val));
 }
 
 export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
@@ -205,15 +248,17 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const labelLayerRef = useRef<HTMLDivElement | null>(null);
-  const measureLayerRef = useRef<HTMLDivElement | null>(null);
+  const dimSvgRef = useRef<SVGSVGElement | null>(null);
+  const angleLayerRef = useRef<HTMLDivElement | null>(null);
   const scaleBarFillRef = useRef<HTMLDivElement | null>(null);
+  const scaleBarLabelRef = useRef<HTMLSpanElement | null>(null);
 
   const sceneRef = useRef<THREE.Scene | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const camGoalRef = useRef<{ pos: THREE.Vector3; target: THREE.Vector3 } | null>(null);
   const floorGroupRef = useRef<THREE.Group | null>(null);
-  const floorGridRef = useRef<THREE.LineSegments | null>(null);
+  const floorGridRef = useRef<THREE.Group | null>(null);
   const moleculeGroupRef = useRef<THREE.Group | null>(null);
   const vdwGroupRef = useRef<THREE.Group | null>(null);
   const orbitalGroupRef = useRef<THREE.Group | null>(null);
@@ -221,6 +266,7 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
   const spatialGroupRef = useRef<THREE.Group | null>(null);
   const selectionHaloRef = useRef<THREE.Mesh | null>(null);
   const floorYRef = useRef<number>(-3.1);
+  const lastDimSidesRef = useRef<Map<string, 1 | -1>>(new Map());
 
   const spatialSpecs = useMemo<SpatialMeasureSpec[]>(() => {
     const out: SpatialMeasureSpec[] = [];
@@ -246,6 +292,44 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
     return out;
   }, [reaction]);
 
+  const distanceSpecs = useMemo(
+    () => spatialSpecs.filter((s) => s.kind === 'distance'),
+    [spatialSpecs]
+  );
+  const angleSpecs = useMemo(
+    () => spatialSpecs.filter((s) => s.kind === 'angle'),
+    [spatialSpecs]
+  );
+
+  // Compute live angle strings and collinear flag (e.g. SN2 invariant 180.0°)
+  const angleReadings = useMemo(() => {
+    const posMap = new Map<string, Vec3>();
+    for (const a of reaction.atoms) posMap.set(a.id, a.pos(t));
+    return angleSpecs.map((sp) => {
+      const a = posMap.get(sp.atomIds[0]);
+      const b = posMap.get(sp.atomIds[1]);
+      const c = posMap.get(sp.atomIds[2]);
+      const deg = a && b && c ? angleDeg(a, b, c) : 0;
+      return {
+        ...sp,
+        deg,
+        isLinearAxis: deg > 174,
+        text: `${deg.toFixed(1)}°`
+      };
+    });
+  }, [reaction, t, angleSpecs]);
+
+  const distanceReadings = useMemo(() => {
+    const posMap = new Map<string, Vec3>();
+    for (const a of reaction.atoms) posMap.set(a.id, a.pos(t));
+    return distanceSpecs.map((sp) => {
+      const a = posMap.get(sp.atomIds[0]);
+      const b = posMap.get(sp.atomIds[1]);
+      const val = a && b ? distance3(a, b) : 0;
+      return { ...sp, dist: val, text: `${val.toFixed(2)} Å` };
+    });
+  }, [reaction, t, distanceSpecs]);
+
   const stateRef = useRef({
     reaction,
     t,
@@ -255,9 +339,11 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
     showRulers,
     showVdw,
     autoRotate,
+    cameraPreset,
     selectedAtomId,
     onSelectAtom,
-    spatialSpecs
+    distanceReadings,
+    angleReadings
   });
   stateRef.current = {
     reaction,
@@ -268,9 +354,11 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
     showRulers,
     showVdw,
     autoRotate,
+    cameraPreset,
     selectedAtomId,
     onSelectAtom,
-    spatialSpecs
+    distanceReadings,
+    angleReadings
   };
 
   const cacheRef = useRef<{
@@ -314,8 +402,7 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
       line: THREE.Line;
       dot: THREE.Mesh;
     }>;
-    angleArcs: Map<string, { line: THREE.Line; mid3D: THREE.Vector3 }>;
-    caliperLines: Map<string, THREE.Line>;
+    angleArcs: Map<string, { line: THREE.Line; mid3D: THREE.Vector3; vertex3D: THREE.Vector3 }>;
     labelSpecs: ProjectedLabel[];
   } | null>(null);
 
@@ -330,21 +417,20 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
     plumbDot: THREE.CircleGeometry;
   } | null>(null);
 
-  // Initialize Three.js daylight studio renderer, atmospheric depth cueing, calibrated floor, and raycasting
+  // Initialize Three.js daylight studio renderer, SVG dimension line engine, and raycasting
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
     const scene = new THREE.Scene();
-    // Subtle daylight depth cueing (PyMOL/ChimeraX style) matched to warm archival paper
-    scene.fog = new THREE.Fog(0xf1eee7, 10, 26);
+    scene.fog = new THREE.Fog(0xf1eee7, 11, 30);
     sceneRef.current = scene;
 
     const width = Math.max(container.clientWidth, 320);
     const height = Math.max(container.clientHeight, 320);
 
     const camera = new THREE.PerspectiveCamera(38, width / height, 0.1, 140);
-    const initialPose = getCameraPose(stateRef.current.reaction, 'default', width / height);
+    const initialPose = computeProjectedCameraPose(stateRef.current.reaction, 'default', width / height);
     camera.position.set(...initialPose.pos);
     cameraRef.current = camera;
 
@@ -358,7 +444,7 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.06;
+    renderer.toneMappingExposure = 1.05;
     container.appendChild(renderer.domElement);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -370,36 +456,34 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
     controls.update();
     controlsRef.current = controls;
 
-    // Studio daylight lighting tuned for crisp specular separation and spatial clarity
-    const hemi = new THREE.HemisphereLight(0xfffdf8, 0xd4cdc0, 1.12);
+    // Crisp daylight studio lighting with strong rim separation
+    const hemi = new THREE.HemisphereLight(0xfffdf8, 0xd4cdc0, 1.08);
     scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight(0xfff9ee, 1.78);
+    const keyLight = new THREE.DirectionalLight(0xfff9ee, 1.82);
     keyLight.position.set(5.5, 12.0, 6.8);
     keyLight.castShadow = true;
     keyLight.shadow.mapSize.width = 2048;
     keyLight.shadow.mapSize.height = 2048;
     keyLight.shadow.camera.near = 2;
     keyLight.shadow.camera.far = 30;
-    const d = 7.2;
+    const d = 6.5;
     keyLight.shadow.camera.left = -d;
     keyLight.shadow.camera.right = d;
     keyLight.shadow.camera.top = d;
     keyLight.shadow.camera.bottom = -d;
-    keyLight.shadow.radius = 3.2;
     keyLight.shadow.bias = -0.0004;
     scene.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight(0xdbeafe, 0.72);
+    const fillLight = new THREE.DirectionalLight(0xdbeafe, 0.68);
     fillLight.position.set(-7.5, 2.8, 5.2);
     scene.add(fillLight);
 
-    // Crisp rim light separates foreground & background spheres cleanly
-    const rimLight = new THREE.DirectionalLight(0xffffff, 0.68);
+    const rimLight = new THREE.DirectionalLight(0xffffff, 0.72);
     rimLight.position.set(-2.5, 5.5, -10);
     scene.add(rimLight);
 
-    // Calibrated architectural reference stage: shadow floor + 1.0 Å hairline grid
+    // Calibrated architectural shadow floor + 5 Å accented 1.0 Å grid
     const floorGroup = new THREE.Group();
     floorGroup.position.y = -3.1;
     const shadowFloorGeo = new THREE.PlaneGeometry(28, 28);
@@ -409,7 +493,7 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
     shadowFloor.receiveShadow = true;
     floorGroup.add(shadowFloor);
 
-    const floorGrid = createAngstromFloorGrid(7);
+    const floorGrid = createAccentedFloorGrid(10);
     floorGrid.position.y = 0.005;
     floorGroup.add(floorGrid);
     scene.add(floorGroup);
@@ -421,11 +505,7 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
     const orbitalGroup = new THREE.Group();
     const guideGroup = new THREE.Group();
     const spatialGroup = new THREE.Group();
-    scene.add(moleculeGroup);
-    scene.add(guideGroup);
-    scene.add(spatialGroup);
-    scene.add(vdwGroup);
-    scene.add(orbitalGroup);
+    scene.add(moleculeGroup, guideGroup, spatialGroup, vdwGroup, orbitalGroup);
 
     moleculeGroupRef.current = moleculeGroup;
     vdwGroupRef.current = vdwGroup;
@@ -448,7 +528,7 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
       disc: new THREE.CircleGeometry(1, 56),
       ring: new THREE.RingGeometry(0.975, 1.0, 64),
       halo: haloGeo,
-      plumbDot: new THREE.CircleGeometry(0.08, 16)
+      plumbDot: new THREE.CircleGeometry(0.075, 16)
     };
 
     const raycaster = new THREE.Raycaster();
@@ -484,6 +564,8 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
     renderer.domElement.addEventListener('pointerup', onPointerUp);
 
+    let lastW = width;
+    let lastH = height;
     const resizeObserver = new ResizeObserver((entries) => {
       for (const entry of entries) {
         const w = Math.max(entry.contentRect.width, 100);
@@ -491,25 +573,32 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
         camera.aspect = w / h;
         camera.updateProjectionMatrix();
         renderer.setSize(w, h);
+        // Re-fit camera smoothly on significant viewport aspect/size changes (e.g. mobile rotation)
+        if (Math.abs(w - lastW) > 24 || Math.abs(h - lastH) > 24) {
+          lastW = w;
+          lastH = h;
+          const pose = computeProjectedCameraPose(
+            stateRef.current.reaction,
+            stateRef.current.cameraPreset,
+            w / h
+          );
+          camera.position.set(...pose.pos);
+          controls.target.set(...pose.target);
+          controls.maxDistance = pose.maxDist;
+          controls.update();
+        }
       }
     });
     resizeObserver.observe(container);
 
-    let rafId = 0;
-    const tempV = new THREE.Vector3();
-    const rightVec = new THREE.Vector3();
-    const pOrigin = new THREE.Vector3();
-    const pOneAng = new THREE.Vector3();
-    const midV = new THREE.Vector3();
-
     const disposeGroup = (grp: THREE.Group | null) => {
       if (!grp) return;
       const seenMats = new Set<THREE.Material>();
+      const sg = sharedGeoRef.current;
       while (grp.children.length > 0) {
         const obj = grp.children[0];
         grp.remove(obj);
         const geo = (obj as THREE.Mesh).geometry;
-        const sg = sharedGeoRef.current;
         if (
           geo &&
           (!sg ||
@@ -537,6 +626,13 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
       }
     };
 
+    let rafId = 0;
+    const tempV = new THREE.Vector3();
+    const tempV2 = new THREE.Vector3();
+    const rightVec = new THREE.Vector3();
+    const pOrigin = new THREE.Vector3();
+    const pOneAng = new THREE.Vector3();
+
     const animate = () => {
       rafId = requestAnimationFrame(animate);
 
@@ -558,11 +654,11 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
       controls.autoRotateSpeed = 0.85;
       controls.update();
 
-      // Dynamic depth-cue fog tuned to live camera distance so front stays razor sharp
+      // Gentle depth-cue fog tuned to preserve foreground contrast on classroom projectors
       const camDist = camera.position.distanceTo(controls.target);
       if (scene.fog instanceof THREE.Fog) {
-        scene.fog.near = Math.max(3.5, camDist * 0.82);
-        scene.fog.far = Math.max(18, camDist * 2.55);
+        scene.fog.near = Math.max(5.5, camDist * 0.96);
+        scene.fog.far = Math.max(22, camDist * 2.9);
       }
 
       const halo = selectionHaloRef.current;
@@ -587,22 +683,262 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
 
       const w = container.clientWidth;
       const h = container.clientHeight;
+      if (w <= 0 || h <= 0) return;
 
-      // Update live calibrated 1.0 Å spatial scale bar from current camera projection!
+      // 1. Adaptive calibrated scale bar (ALWAYS true pixel width for chosen physical interval!)
       const barEl = scaleBarFillRef.current;
-      if (barEl && w > 0) {
+      const lblEl = scaleBarLabelRef.current;
+      if (barEl && lblEl) {
         rightVec.set(1, 0, 0).applyQuaternion(camera.quaternion).normalize();
         pOrigin.copy(controls.target).project(camera);
         pOneAng.copy(controls.target).add(rightVec).project(camera);
         const pxPerAngstrom = Math.abs(pOneAng.x - pOrigin.x) * 0.5 * w;
-        const clampedPx = Math.max(24, Math.min(180, pxPerAngstrom));
-        barEl.style.width = `${clampedPx.toFixed(1)}px`;
+        if (pxPerAngstrom > 2) {
+          const picked = chooseAdaptiveScaleBar(pxPerAngstrom);
+          barEl.style.width = `${picked.widthPx.toFixed(1)}px`;
+          lblEl.textContent = picked.label;
+        }
       }
 
-      // Update projected typographic atom tags
+      // Track occupied label rectangles to prevent collisions over reacting center C*
+      const occupiedBoxes: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+      const isCompact = w < 520;
+
+      // Project molecule centroid to screen for smart outward dimension-line placement
+      tempV.copy(controls.target).project(camera);
+      const centerSx = (tempV.x * 0.5 + 0.5) * w;
+      const centerSy = (-tempV.y * 0.5 + 0.5) * h;
+
+      // 2. Render Offset Engineering-Style SVG Dimension Lines (├────────┤) clear of C*!
+      const svg = dimSvgRef.current;
+      if (svg && cache) {
+        const showR = stateRef.current.showRulers;
+        const dists = stateRef.current.distanceReadings;
+        if (!showR || dists.length === 0) {
+          svg.style.opacity = '0';
+        } else {
+          svg.style.opacity = '1';
+          if (svg.getAttribute('viewBox') !== `0 0 ${w} ${h}`) {
+            svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+          }
+
+          // Ensure exact number of <g> dimension groups exist
+          while (svg.children.length > dists.length) {
+            svg.removeChild(svg.lastChild!);
+          }
+          while (svg.children.length < dists.length) {
+            const g = document.createElementNS(SVG_NS, 'g');
+            const extA = document.createElementNS(SVG_NS, 'line');
+            const extB = document.createElementNS(SVG_NS, 'line');
+            const bar = document.createElementNS(SVG_NS, 'line');
+            const tickA = document.createElementNS(SVG_NS, 'line');
+            const tickB = document.createElementNS(SVG_NS, 'line');
+            const pill = document.createElementNS(SVG_NS, 'rect');
+            const txt = document.createElementNS(SVG_NS, 'text');
+            extA.setAttribute('class', 'dim-ext');
+            extB.setAttribute('class', 'dim-ext');
+            bar.setAttribute('class', 'dim-bar');
+            tickA.setAttribute('class', 'dim-tick');
+            tickB.setAttribute('class', 'dim-tick');
+            pill.setAttribute('class', 'dim-pill');
+            pill.setAttribute('rx', '3');
+            txt.setAttribute('class', 'dim-text');
+            txt.setAttribute('text-anchor', 'middle');
+            txt.setAttribute('dominant-baseline', 'central');
+            g.append(extA, extB, bar, tickA, tickB, pill, txt);
+            svg.appendChild(g);
+          }
+
+          const offsetDist = isCompact ? 46 : 54;
+          const safeTop = isCompact ? 88 : 74;
+          const safeBottom = h - (isCompact ? 104 : 84);
+
+          for (let i = 0; i < dists.length; i++) {
+            const dSpec = dists[i];
+            const g = svg.children[i] as SVGGElement;
+            const pA = cache.atomPositions.get(dSpec.atomIds[0]);
+            const pB = cache.atomPositions.get(dSpec.atomIds[1]);
+            if (!pA || !pB) {
+              g.style.display = 'none';
+              continue;
+            }
+            tempV.copy(pA).project(camera);
+            tempV2.copy(pB).project(camera);
+            if (tempV.z > 1 || tempV2.z > 1) {
+              g.style.display = 'none';
+              continue;
+            }
+            const ax = (tempV.x * 0.5 + 0.5) * w;
+            const ay = (-tempV.y * 0.5 + 0.5) * h;
+            const bx = (tempV2.x * 0.5 + 0.5) * w;
+            const by = (-tempV2.y * 0.5 + 0.5) * h;
+            const segLen = Math.hypot(bx - ax, by - ay);
+            if (segLen < 16) {
+              g.style.display = 'none';
+              continue;
+            }
+            g.style.display = '';
+            g.setAttribute('class', `dim-group dim-group--${dSpec.accent}`);
+
+            const ux = (bx - ax) / segLen;
+            const uy = (by - ay) / segLen;
+            // Perpendicular unit vector (prefer pointing upward, i.e., negative screen y, when horizontal)
+            let nx = -uy;
+            let ny = ux;
+            if (ny > 0) {
+              nx = -nx;
+              ny = -ny;
+            }
+
+            // Pick side (+1 upward-normal or -1 downward-normal) that keeps clean margin inside canvas
+            const prevSide = lastDimSidesRef.current.get(dSpec.id) ?? 1;
+            const testMid = (side: 1 | -1) => ({
+              mx: (ax + bx) * 0.5 + nx * side * offsetDist,
+              my: (ay + by) * 0.5 + ny * side * offsetDist
+            });
+            const candPos = testMid(1);
+            const candNeg = testMid(-1);
+            const posValid = candPos.my >= safeTop && candPos.my <= safeBottom;
+            const negValid = candNeg.my >= safeTop && candNeg.my <= safeBottom;
+
+            let chosenSide: 1 | -1 = prevSide;
+            if (chosenSide === 1 && !posValid && negValid) chosenSide = -1;
+            else if (chosenSide === -1 && !negValid && posValid) chosenSide = 1;
+            else if (posValid && negValid) {
+              // Favor consistent upper side for horizontal reaction axes so adjacent bonds align neatly!
+              const dPos = Math.hypot(candPos.mx - centerSx, candPos.my - centerSy);
+              const dNeg = Math.hypot(candNeg.mx - centerSx, candNeg.my - centerSy);
+              chosenSide = dPos + 12 >= dNeg ? 1 : -1;
+            }
+            lastDimSidesRef.current.set(dSpec.id, chosenSide);
+
+            const onx = nx * chosenSide;
+            const ony = ny * chosenSide;
+            const startGap = 18;
+            const ax0 = ax + onx * startGap;
+            const ay0 = ay + ony * startGap;
+            const bx0 = bx + onx * startGap;
+            const by0 = by + ony * startGap;
+            const ax1 = ax + onx * offsetDist;
+            const ay1 = ay + ony * offsetDist;
+            const bx1 = bx + onx * offsetDist;
+            const by1 = by + ony * offsetDist;
+
+            let lx = (ax1 + bx1) * 0.5 + onx * 13;
+            let ly = (ay1 + by1) * 0.5 + ony * 13;
+
+            const pillW = 52;
+            const pillH = 20;
+            // Nudge horizontally if overlapping a previous dimension pill
+            for (const box of occupiedBoxes) {
+              const overlapX = lx + pillW * 0.5 > box.x1 - 4 && lx - pillW * 0.5 < box.x2 + 4;
+              const overlapY = ly + pillH * 0.5 > box.y1 - 2 && ly - pillH * 0.5 < box.y2 + 2;
+              if (overlapX && overlapY) {
+                lx += lx >= (box.x1 + box.x2) * 0.5 ? 28 : -28;
+              }
+            }
+            lx = Math.max(pillW * 0.5 + 8, Math.min(w - pillW * 0.5 - 8, lx));
+            ly = Math.max(safeTop - 16, Math.min(safeBottom + 12, ly));
+
+            occupiedBoxes.push({
+              x1: lx - pillW * 0.5,
+              y1: ly - pillH * 0.5,
+              x2: lx + pillW * 0.5,
+              y2: ly + pillH * 0.5
+            });
+
+            const [extA, extB, bar, tickA, tickB, pill, txt] = Array.from(g.children);
+            setAttr(extA, 'x1', ax0.toFixed(1));
+            setAttr(extA, 'y1', ay0.toFixed(1));
+            setAttr(extA, 'x2', ax1.toFixed(1));
+            setAttr(extA, 'y2', ay1.toFixed(1));
+
+            setAttr(extB, 'x1', bx0.toFixed(1));
+            setAttr(extB, 'y1', by0.toFixed(1));
+            setAttr(extB, 'x2', bx1.toFixed(1));
+            setAttr(extB, 'y2', by1.toFixed(1));
+
+            setAttr(bar, 'x1', ax1.toFixed(1));
+            setAttr(bar, 'y1', ay1.toFixed(1));
+            setAttr(bar, 'x2', bx1.toFixed(1));
+            setAttr(bar, 'y2', by1.toFixed(1));
+
+            const tickHalf = 4.5;
+            setAttr(tickA, 'x1', (ax1 - onx * tickHalf).toFixed(1));
+            setAttr(tickA, 'y1', (ay1 - ony * tickHalf).toFixed(1));
+            setAttr(tickA, 'x2', (ax1 + onx * tickHalf).toFixed(1));
+            setAttr(tickA, 'y2', (ay1 + ony * tickHalf).toFixed(1));
+
+            setAttr(tickB, 'x1', (bx1 - onx * tickHalf).toFixed(1));
+            setAttr(tickB, 'y1', (by1 - ony * tickHalf).toFixed(1));
+            setAttr(tickB, 'x2', (bx1 + onx * tickHalf).toFixed(1));
+            setAttr(tickB, 'y2', (by1 + ony * tickHalf).toFixed(1));
+
+            setAttr(pill, 'x', (lx - pillW * 0.5).toFixed(1));
+            setAttr(pill, 'y', (ly - pillH * 0.5).toFixed(1));
+            setAttr(pill, 'width', pillW);
+            setAttr(pill, 'height', pillH);
+
+            setAttr(txt, 'x', lx.toFixed(1));
+            setAttr(txt, 'y', ly.toFixed(1));
+            txt.textContent = dSpec.text;
+          }
+        }
+      }
+
+      // 3. Project non-linear angle badges (pushed radially away from vertex) or quiet 180° axis caption
+      const aLayer = angleLayerRef.current;
+      if (aLayer && cache) {
+        const showR = stateRef.current.showRulers;
+        const angles = stateRef.current.angleReadings;
+        const children = aLayer.children;
+        for (let i = 0; i < angles.length; i++) {
+          const el = children[i] as HTMLElement | undefined;
+          if (!el) continue;
+          const aSpec = angles[i];
+          const entry = cache.angleArcs.get(aSpec.id);
+          if (!showR || !entry) {
+            el.style.opacity = '0';
+            continue;
+          }
+          if (aSpec.isLinearAxis) {
+            // Place linear 180° axis caption cleanly BELOW center so C* stays 100% unobstructed!
+            tempV.copy(entry.vertex3D).project(camera);
+            if (tempV.z > 1) {
+              el.style.opacity = '0';
+              continue;
+            }
+            const x = (tempV.x * 0.5 + 0.5) * w;
+            const y = Math.min(h - (isCompact ? 104 : 84), (-tempV.y * 0.5 + 0.5) * h + (isCompact ? 64 : 74));
+            el.style.opacity = '1';
+            el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, -50%)`;
+            occupiedBoxes.push({ x1: x - 48, y1: y - 12, x2: x + 48, y2: y + 12 });
+            continue;
+          }
+          tempV.copy(entry.mid3D).project(camera);
+          tempV2.copy(entry.vertex3D).project(camera);
+          if (tempV.z > 1) {
+            el.style.opacity = '0';
+            continue;
+          }
+          const mx = (tempV.x * 0.5 + 0.5) * w;
+          const my = (-tempV.y * 0.5 + 0.5) * h;
+          const vx = (tempV2.x * 0.5 + 0.5) * w;
+          const vy = (-tempV2.y * 0.5 + 0.5) * h;
+          const rLen = Math.hypot(mx - vx, my - vy) || 1;
+          const x = mx + ((mx - vx) / rLen) * 20;
+          const y = my + ((my - vy) / rLen) * 20;
+          el.style.opacity = '1';
+          el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, -50%)`;
+          occupiedBoxes.push({ x1: x - 26, y1: y - 11, x2: x + 26, y2: y + 11 });
+        }
+      }
+
+      // 4. Collision-aware atom labels (prioritize reacting atoms; hide crowded spectators on compact screens)
       const layer = labelLayerRef.current;
       if (layer && cache) {
         const showL = stateRef.current.showLabels;
+        const selId = stateRef.current.selectedAtomId;
         const children = layer.children;
 
         for (let i = 0; i < cache.labelSpecs.length; i++) {
@@ -610,7 +946,10 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
           if (!el) continue;
           const spec = cache.labelSpecs[i];
           const pos3 = cache.atomPositions.get(spec.id);
-          if (!showL || !pos3) {
+          const isSelected = spec.id === selId;
+
+          // On compact mobile screens, keep spectators quiet unless selected so C* stays crystal clear
+          if (!showL || !pos3 || (isCompact && !spec.priority && !isSelected)) {
             el.style.opacity = '0';
             continue;
           }
@@ -619,60 +958,59 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
             el.style.opacity = '0';
             continue;
           }
-          const x = (tempV.x * 0.5 + 0.5) * w;
-          const y = (-tempV.y * 0.5 + 0.5) * h;
-          el.style.opacity = '1';
-          el.style.transform = `translate3d(${x.toFixed(1)}px, ${(y - 24).toFixed(1)}px, 0) translate(-50%, -50%)`;
-        }
-      }
+          const baseX = (tempV.x * 0.5 + 0.5) * w;
+          const baseY = (-tempV.y * 0.5 + 0.5) * h;
 
-      // Update projected in-3D distance & angle measurement badges
-      const mLayer = measureLayerRef.current;
-      if (mLayer && cache) {
-        const showR = stateRef.current.showRulers;
-        const specs = stateRef.current.spatialSpecs;
-        const children = mLayer.children;
-        for (let i = 0; i < specs.length; i++) {
-          const el = children[i] as HTMLElement | undefined;
-          if (!el) continue;
-          const sp = specs[i];
-          if (!showR) {
+          // Candidate offsets around atom sphere (below for center/reacting if top is taken by dimension line)
+          const candidates: Array<[number, number]> = [
+            [0, -24],
+            [0, 26],
+            [-28, -18],
+            [28, -18],
+            [-32, 20],
+            [32, 20]
+          ];
+          const boxW = Math.max(30, spec.text.length * 7.5 + 14);
+          const boxH = 20;
+
+          let placedX = baseX;
+          let placedY = baseY - 24;
+          let foundFree = false;
+
+          for (const [ox, oy] of candidates) {
+            const cx = baseX + ox;
+            const cy = baseY + oy;
+            if (cx < boxW * 0.5 + 6 || cx > w - boxW * 0.5 - 6 || cy < 58 || cy > h - 64) {
+              continue;
+            }
+            const hits = occupiedBoxes.some(
+              (b) =>
+                cx + boxW * 0.5 > b.x1 - 3 &&
+                cx - boxW * 0.5 < b.x2 + 3 &&
+                cy + boxH * 0.5 > b.y1 - 2 &&
+                cy - boxH * 0.5 < b.y2 + 2
+            );
+            if (!hits) {
+              placedX = cx;
+              placedY = cy;
+              foundFree = true;
+              break;
+            }
+          }
+
+          if (!foundFree && !spec.priority && !isSelected) {
             el.style.opacity = '0';
             continue;
           }
-          if (sp.kind === 'distance') {
-            const pA = cache.atomPositions.get(sp.atomIds[0]);
-            const pB = cache.atomPositions.get(sp.atomIds[1]);
-            if (!pA || !pB) {
-              el.style.opacity = '0';
-              continue;
-            }
-            midV.lerpVectors(pA, pB, 0.5);
-            tempV.copy(midV).project(camera);
-            if (tempV.z > 1) {
-              el.style.opacity = '0';
-              continue;
-            }
-            const x = (tempV.x * 0.5 + 0.5) * w;
-            const y = (-tempV.y * 0.5 + 0.5) * h;
-            el.style.opacity = '1';
-            el.style.transform = `translate3d(${x.toFixed(1)}px, ${(y + 18).toFixed(1)}px, 0) translate(-50%, -50%)`;
-          } else {
-            const arcEntry = cache.angleArcs.get(sp.id);
-            if (!arcEntry) {
-              el.style.opacity = '0';
-              continue;
-            }
-            tempV.copy(arcEntry.mid3D).project(camera);
-            if (tempV.z > 1) {
-              el.style.opacity = '0';
-              continue;
-            }
-            const x = (tempV.x * 0.5 + 0.5) * w;
-            const y = (-tempV.y * 0.5 + 0.5) * h;
-            el.style.opacity = '1';
-            el.style.transform = `translate3d(${x.toFixed(1)}px, ${(y - 12).toFixed(1)}px, 0) translate(-50%, -50%)`;
-          }
+
+          occupiedBoxes.push({
+            x1: placedX - boxW * 0.5,
+            y1: placedY - boxH * 0.5,
+            x2: placedX + boxW * 0.5,
+            y2: placedY + boxH * 0.5
+          });
+          el.style.opacity = '1';
+          el.style.transform = `translate3d(${placedX.toFixed(1)}px, ${placedY.toFixed(1)}px, 0) translate(-50%, -50%)`;
         }
       }
     };
@@ -688,12 +1026,11 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
       disposeGroup(orbitalGroupRef.current);
       disposeGroup(guideGroupRef.current);
       disposeGroup(spatialGroupRef.current);
+      disposeGroup(floorGridRef.current);
       controls.dispose();
       renderer.dispose();
       shadowFloorGeo.dispose();
       shadowFloorMat.dispose();
-      floorGrid.geometry.dispose();
-      (floorGrid.material as THREE.Material).dispose();
       haloMat.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
@@ -723,6 +1060,8 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
     const controls = controlsRef.current;
     const container = containerRef.current;
     if (!molGroup || !vdwGroup || !orbGroup || !gGroup || !sGroup || !geo) return;
+
+    lastDimSidesRef.current.clear();
 
     const clearGroup = (grp: THREE.Group) => {
       const disposedMats = new Set<THREE.Material>();
@@ -761,8 +1100,9 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
     clearGroup(gGroup);
     clearGroup(sGroup);
 
-    const bounds = computeTrajectoryBounds(reaction);
-    const floorY = Math.min(-2.15, bounds.minY - 0.95);
+    const aspect = container ? container.clientWidth / Math.max(1, container.clientHeight) : 1.4;
+    const pose = computeProjectedCameraPose(reaction, 'default', aspect);
+    const floorY = Math.min(-2.15, pose.minY - 0.95);
     floorYRef.current = floorY;
     if (floorGroupRef.current) {
       floorGroupRef.current.position.y = floorY;
@@ -780,10 +1120,10 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
       let mat = atomMatCache.get(style.symbol);
       if (!mat) {
         mat = new THREE.MeshPhysicalMaterial({
-          color: style.color,
-          roughness: style.symbol === 'H' ? 0.3 : 0.24,
+          color: style.symbol === 'H' ? 0xf2efe6 : style.color,
+          roughness: style.symbol === 'H' ? 0.34 : 0.23,
           metalness: 0.05,
-          clearcoat: 0.52,
+          clearcoat: style.symbol === 'H' ? 0.35 : 0.55,
           clearcoatRoughness: 0.2
         });
         atomMatCache.set(style.symbol, mat);
@@ -805,13 +1145,14 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
           roughness: 0.55,
           metalness: 0.0,
           transparent: true,
-          opacity: 0.16,
+          opacity: 0.14,
           depthWrite: false
         });
         vdwMatCache.set(style.symbol, vdwMat);
       }
       const vdwMesh = new THREE.Mesh(geo.vdwSphere, vdwMat);
-      vdwMesh.scale.setScalar(style.vdwRadius * 0.72);
+      // True physical van der Waals radius matching stated r(vdW) in AtomInspectorChip
+      vdwMesh.scale.setScalar(style.vdwRadius);
       vdwMesh.visible = false;
       vdwGroup.add(vdwMesh);
       vdwMeshes.set(atom.id, vdwMesh);
@@ -820,7 +1161,8 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
         labelSpecs.push({
           id: atom.id,
           text: atom.label ?? atom.element,
-          role: atom.role
+          role: atom.role,
+          priority: Boolean(atom.role && REACTING_ROLES.has(atom.role))
         });
       }
     }
@@ -1006,7 +1348,7 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
       const mat = new THREE.MeshBasicMaterial({
         color: 0xc84324,
         transparent: true,
-        opacity: 0.55
+        opacity: 0.48
       });
       const dashes: THREE.Mesh[] = [];
       for (let dIdx = 0; dIdx < 9; dIdx++) {
@@ -1017,13 +1359,14 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
       trajectoryMeshes.push({ dashes, mat });
     }
 
-    // Spatial depth plumb-lines dropping from key reacting atoms to the calibrated floor plane
-    const keyAtomRoles = new Set(['center', 'nucleophile', 'leaving', 'electrophile', 'catalyst']);
-    const plumbCandidates = reaction.atoms.filter((a) => a.role && keyAtomRoles.has(a.role)).slice(0, 6);
+    // Quiet vertical plumb lines ONLY for the 3 primary reacting atoms (keeps 3D depth crisp without clutter!)
+    const plumbCandidates = reaction.atoms
+      .filter((a) => a.role === 'center' || a.role === 'nucleophile' || a.role === 'leaving')
+      .slice(0, 3);
     const plumbLineMat = new THREE.LineBasicMaterial({
       color: 0x8f8779,
       transparent: true,
-      opacity: 0.32,
+      opacity: 0.28,
       depthWrite: false
     });
     const plumbDotMat = new THREE.MeshBasicMaterial({
@@ -1044,38 +1387,20 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
       plumbLines.push({ atomId: a.id, line, dot });
     }
 
-    // In-3D angle arcs and dashed distance calipers for spatialSpecs
-    const angleArcs = new Map<string, { line: THREE.Line; mid3D: THREE.Vector3 }>();
-    const caliperLines = new Map<string, THREE.Line>();
-    for (const sp of spatialSpecs) {
-      if (sp.kind === 'angle') {
-        const arcSegs = 28;
-        const arcGeo = new THREE.BufferGeometry();
-        arcGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array((arcSegs + 1) * 3), 3));
-        const arcMat = new THREE.LineBasicMaterial({
-          color: 0xc84324,
-          transparent: true,
-          opacity: 0.88
-        });
-        const line = new THREE.Line(arcGeo, arcMat);
-        sGroup.add(line);
-        angleArcs.set(sp.id, { line, mid3D: new THREE.Vector3() });
-      } else {
-        const cGeo = new THREE.BufferGeometry();
-        cGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
-        const col =
-          sp.accent === 'forming' ? 0x0f766e : sp.accent === 'breaking' ? 0xb91c1c : 0x5f5a52;
-        const cMat = new THREE.LineDashedMaterial({
-          color: col,
-          dashSize: 0.14,
-          gapSize: 0.1,
-          transparent: true,
-          opacity: 0.65
-        });
-        const line = new THREE.Line(cGeo, cMat);
-        sGroup.add(line);
-        caliperLines.set(sp.id, line);
-      }
+    // 3D angle arcs (only drawn when angle is non-linear < 174° so 180° SN2 stays super clean!)
+    const angleArcs = new Map<string, { line: THREE.Line; mid3D: THREE.Vector3; vertex3D: THREE.Vector3 }>();
+    for (const sp of angleSpecs) {
+      const arcSegs = 28;
+      const arcGeo = new THREE.BufferGeometry();
+      arcGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array((arcSegs + 1) * 3), 3));
+      const arcMat = new THREE.LineBasicMaterial({
+        color: 0xc84324,
+        transparent: true,
+        opacity: 0.88
+      });
+      const line = new THREE.Line(arcGeo, arcMat);
+      sGroup.add(line);
+      angleArcs.set(sp.id, { line, mid3D: new THREE.Vector3(), vertex3D: new THREE.Vector3() });
     }
 
     cacheRef.current = {
@@ -1089,24 +1414,21 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
       trajectoryMeshes,
       plumbLines,
       angleArcs,
-      caliperLines,
       labelSpecs
     };
 
     if (camera && controls) {
-      const aspect = container ? container.clientWidth / Math.max(1, container.clientHeight) : 1.4;
-      const pose = getCameraPose(reaction, 'default', aspect);
       camera.position.set(...pose.pos);
       controls.target.set(...pose.target);
       controls.maxDistance = pose.maxDist;
       controls.update();
     }
-  }, [reaction, spatialSpecs]);
+  }, [reaction, angleSpecs]);
 
   useEffect(() => {
     const container = containerRef.current;
     const aspect = container ? container.clientWidth / Math.max(1, container.clientHeight) : 1.4;
-    const pose = getCameraPose(reaction, cameraPreset, aspect);
+    const pose = computeProjectedCameraPose(reaction, cameraPreset, aspect);
     camGoalRef.current = {
       pos: new THREE.Vector3(...pose.pos),
       target: new THREE.Vector3(...pose.target)
@@ -1116,7 +1438,7 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
     }
   }, [resetSignal, cameraPreset, reaction]);
 
-  // Update positions, bonds (single/double/triple/partial), vdW shells, orbitals, guides, and 3D rulers
+  // Update positions, bonds (single/double/triple/partial), vdW shells, orbitals, guides, and 3D arcs
   useEffect(() => {
     const cache = cacheRef.current;
     if (!cache || cache.reactionId !== reaction.id) return;
@@ -1146,6 +1468,7 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
     const offset = new THREE.Vector3();
     const sA = new THREE.Vector3();
     const sB = new THREE.Vector3();
+    const camPos = cameraRef.current?.position ?? new THREE.Vector3(0, 0, 10);
 
     for (const bond of reaction.bonds) {
       const grp = cache.bondGroups.get(bond.id);
@@ -1202,63 +1525,66 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
           grp.cylB3.visible = false;
           setCylinderTransform(grp.cylA1, posA, mid, 0.09);
           setCylinderTransform(grp.cylB1, mid, posB, 0.09);
-        } else if (order >= 2.5) {
-          // True triple bond: center sigma cylinder + two flanking pi cylinders
-          dir.subVectors(posB, posA).normalize();
-          const ref = Math.abs(dir.y) < 0.85 ? UP : new THREE.Vector3(1, 0, 0);
-          perp.crossVectors(dir, ref).normalize();
-          offset.copy(perp).multiplyScalar(0.115);
-
-          grp.cylA1.visible = true;
-          grp.cylB1.visible = true;
-          setCylinderTransform(grp.cylA1, posA, mid, 0.062);
-          setCylinderTransform(grp.cylB1, mid, posB, 0.062);
-
-          const pA2 = new THREE.Vector3().copy(posA).add(offset);
-          const m2 = new THREE.Vector3().copy(mid).add(offset);
-          const pB2 = new THREE.Vector3().copy(posB).add(offset);
-          grp.cylA2.visible = true;
-          grp.cylB2.visible = true;
-          grp.matA2.opacity = 1;
-          grp.matB2.opacity = 1;
-          setCylinderTransform(grp.cylA2, pA2, m2, 0.056);
-          setCylinderTransform(grp.cylB2, m2, pB2, 0.056);
-
-          const pA3 = new THREE.Vector3().copy(posA).sub(offset);
-          const m3 = new THREE.Vector3().copy(mid).sub(offset);
-          const pB3 = new THREE.Vector3().copy(posB).sub(offset);
-          grp.cylA3.visible = true;
-          grp.cylB3.visible = true;
-          setCylinderTransform(grp.cylA3, pA3, m3, 0.056);
-          setCylinderTransform(grp.cylB3, m3, pB3, 0.056);
         } else {
-          const piStrength = Math.min(1, (order - 1.12) / 0.82);
+          // Camera-aware perpendicular separation so double/triple bonds stay crisp from any angle!
           dir.subVectors(posB, posA).normalize();
-          const ref = Math.abs(dir.y) < 0.85 ? UP : new THREE.Vector3(1, 0, 0);
-          perp.crossVectors(dir, ref).normalize();
-          offset.copy(perp).multiplyScalar(0.092 * piStrength);
+          const viewDir = new THREE.Vector3().subVectors(camPos, mid).normalize();
+          perp.crossVectors(dir, viewDir);
+          if (perp.lengthSq() < 1e-4) {
+            perp.crossVectors(dir, Math.abs(dir.y) < 0.85 ? UP : new THREE.Vector3(1, 0, 0));
+          }
+          perp.normalize();
 
-          const pA1 = sA.copy(posA).add(offset);
-          const m1 = new THREE.Vector3().copy(mid).add(offset);
-          const pB1 = sB.copy(posB).add(offset);
+          if (order >= 2.5) {
+            offset.copy(perp).multiplyScalar(0.115);
+            grp.cylA1.visible = true;
+            grp.cylB1.visible = true;
+            setCylinderTransform(grp.cylA1, posA, mid, 0.062);
+            setCylinderTransform(grp.cylB1, mid, posB, 0.062);
 
-          grp.cylA1.visible = true;
-          grp.cylB1.visible = true;
-          grp.cylA3.visible = false;
-          grp.cylB3.visible = false;
-          setCylinderTransform(grp.cylA1, pA1, m1, 0.078);
-          setCylinderTransform(grp.cylB1, m1, pB1, 0.078);
+            const pA2 = new THREE.Vector3().copy(posA).add(offset);
+            const m2 = new THREE.Vector3().copy(mid).add(offset);
+            const pB2 = new THREE.Vector3().copy(posB).add(offset);
+            grp.cylA2.visible = true;
+            grp.cylB2.visible = true;
+            grp.matA2.opacity = 1;
+            grp.matB2.opacity = 1;
+            setCylinderTransform(grp.cylA2, pA2, m2, 0.056);
+            setCylinderTransform(grp.cylB2, m2, pB2, 0.056);
 
-          const pA2 = new THREE.Vector3().copy(posA).sub(offset);
-          const m2 = new THREE.Vector3().copy(mid).sub(offset);
-          const pB2 = new THREE.Vector3().copy(posB).sub(offset);
+            const pA3 = new THREE.Vector3().copy(posA).sub(offset);
+            const m3 = new THREE.Vector3().copy(mid).sub(offset);
+            const pB3 = new THREE.Vector3().copy(posB).sub(offset);
+            grp.cylA3.visible = true;
+            grp.cylB3.visible = true;
+            setCylinderTransform(grp.cylA3, pA3, m3, 0.056);
+            setCylinderTransform(grp.cylB3, m3, pB3, 0.056);
+          } else {
+            const piStrength = Math.min(1, (order - 1.12) / 0.82);
+            offset.copy(perp).multiplyScalar(0.092 * piStrength);
 
-          grp.cylA2.visible = true;
-          grp.cylB2.visible = true;
-          grp.matA2.opacity = 0.25 + 0.75 * piStrength;
-          grp.matB2.opacity = 0.25 + 0.75 * piStrength;
-          setCylinderTransform(grp.cylA2, pA2, m2, 0.074);
-          setCylinderTransform(grp.cylB2, m2, pB2, 0.074);
+            const pA1 = sA.copy(posA).add(offset);
+            const m1 = new THREE.Vector3().copy(mid).add(offset);
+            const pB1 = sB.copy(posB).add(offset);
+
+            grp.cylA1.visible = true;
+            grp.cylB1.visible = true;
+            grp.cylA3.visible = false;
+            grp.cylB3.visible = false;
+            setCylinderTransform(grp.cylA1, pA1, m1, 0.078);
+            setCylinderTransform(grp.cylB1, m1, pB1, 0.078);
+
+            const pA2 = new THREE.Vector3().copy(posA).sub(offset);
+            const m2 = new THREE.Vector3().copy(mid).sub(offset);
+            const pB2 = new THREE.Vector3().copy(posB).sub(offset);
+
+            grp.cylA2.visible = true;
+            grp.cylB2.visible = true;
+            grp.matA2.opacity = 0.25 + 0.75 * piStrength;
+            grp.matB2.opacity = 0.25 + 0.75 * piStrength;
+            setCylinderTransform(grp.cylA2, pA2, m2, 0.074);
+            setCylinderTransform(grp.cylB2, m2, pB2, 0.074);
+          }
         }
       }
     }
@@ -1341,7 +1667,6 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
       }
     }
 
-    // Update spatial depth plumb lines to calibrated floor plane
     const fy = floorYRef.current + 0.01;
     for (const pl of cache.plumbLines) {
       const p = cache.atomPositions.get(pl.atomId);
@@ -1355,92 +1680,47 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
       pl.dot.position.set(p.x, fy, p.z);
     }
 
-    // Update live 3D angle arcs & distance calipers
+    // Update 3D angle arcs (hide semicircle for invariant linear 180° axes so C* stays unobstructed)
     const uVec = new THREE.Vector3();
     const vVec = new THREE.Vector3();
     const arcPt = new THREE.Vector3();
-    for (const sp of spatialSpecs) {
-      if (sp.kind === 'angle') {
-        const entry = cache.angleArcs.get(sp.id);
-        const p0 = cache.atomPositions.get(sp.atomIds[0]);
-        const pV = cache.atomPositions.get(sp.atomIds[1]);
-        const p2 = cache.atomPositions.get(sp.atomIds[2]);
-        if (!entry) continue;
-        entry.line.visible = Boolean(showRulers && p0 && pV && p2);
-        if (!showRulers || !p0 || !pV || !p2) continue;
+    for (const sp of angleReadings) {
+      const entry = cache.angleArcs.get(sp.id);
+      const p0 = cache.atomPositions.get(sp.atomIds[0]);
+      const pV = cache.atomPositions.get(sp.atomIds[1]);
+      const p2 = cache.atomPositions.get(sp.atomIds[2]);
+      if (!entry) continue;
+      if (pV) entry.vertex3D.copy(pV);
 
-        uVec.subVectors(p0, pV).normalize();
-        vVec.subVectors(p2, pV).normalize();
-        const dot = Math.max(-1, Math.min(1, uVec.dot(vVec)));
-        const arcR = 1.05;
-        const attr = entry.line.geometry.getAttribute('position') as THREE.BufferAttribute;
-        const segs = attr.count - 1;
-        const refUp = Math.abs(uVec.y) < 0.85 ? UP : new THREE.Vector3(0, 0, 1);
+      const drawArc = Boolean(showRulers && p0 && pV && p2 && !sp.isLinearAxis);
+      entry.line.visible = drawArc;
+      if (!drawArc || !p0 || !pV || !p2) continue;
 
-        for (let s = 0; s <= segs; s++) {
-          const frac = s / segs;
-          if (dot < -0.995) {
-            const ang = frac * Math.PI;
-            perp.crossVectors(uVec, refUp).normalize();
-            // Place 180° arc slightly upward (+y) for crisp legibility
-            if (perp.y < 0) perp.negate();
-            arcPt
-              .copy(uVec)
-              .multiplyScalar(Math.cos(ang))
-              .addScaledVector(perp, Math.sin(ang))
-              .multiplyScalar(arcR)
-              .add(pV);
-          } else {
-            arcPt.copy(uVec).lerp(vVec, frac).normalize().multiplyScalar(arcR).add(pV);
-          }
-          attr.setXYZ(s, arcPt.x, arcPt.y, arcPt.z);
-          if (s === Math.floor(segs / 2)) {
-            entry.mid3D.copy(arcPt);
-          }
+      uVec.subVectors(p0, pV).normalize();
+      vVec.subVectors(p2, pV).normalize();
+      const arcR = 1.05;
+      const attr = entry.line.geometry.getAttribute('position') as THREE.BufferAttribute;
+      const segs = attr.count - 1;
+
+      for (let s = 0; s <= segs; s++) {
+        const frac = s / segs;
+        arcPt.copy(uVec).lerp(vVec, frac).normalize().multiplyScalar(arcR).add(pV);
+        attr.setXYZ(s, arcPt.x, arcPt.y, arcPt.z);
+        if (s === Math.floor(segs / 2)) {
+          entry.mid3D.copy(arcPt);
         }
-        attr.needsUpdate = true;
-      } else {
-        const line = cache.caliperLines.get(sp.id);
-        const pA = cache.atomPositions.get(sp.atomIds[0]);
-        const pB = cache.atomPositions.get(sp.atomIds[1]);
-        if (!line) continue;
-        // Show subtle caliper line when atoms are separated beyond covalent bond (e.g. approaching/leaving)
-        const dist = pA && pB ? pA.distanceTo(pB) : 0;
-        const showLine = Boolean(showRulers && pA && pB && dist > 1.7);
-        line.visible = showLine;
-        if (!showLine || !pA || !pB) continue;
-        const attr = line.geometry.getAttribute('position') as THREE.BufferAttribute;
-        attr.setXYZ(0, pA.x, pA.y, pA.z);
-        attr.setXYZ(1, pB.x, pB.y, pB.z);
-        attr.needsUpdate = true;
-        line.computeLineDistances();
       }
+      attr.needsUpdate = true;
     }
-  }, [reaction, t, showOrbitals, showGuides, showRulers, showVdw, spatialSpecs]);
+  }, [reaction, t, showOrbitals, showGuides, showRulers, showVdw, angleReadings]);
 
   const visibleLabels = reaction.atoms.filter((a) => a.label || a.charge);
 
-  // Live numeric strings for 3D floating distance/angle badges
-  const spatialBadgeText = useMemo(() => {
-    const posMap = new Map<string, Vec3>();
-    for (const a of reaction.atoms) posMap.set(a.id, a.pos(t));
-    return spatialSpecs.map((sp) => {
-      if (sp.kind === 'distance') {
-        const a = posMap.get(sp.atomIds[0]);
-        const b = posMap.get(sp.atomIds[1]);
-        const val = a && b ? `${distance3(a, b).toFixed(2)} Å` : '';
-        return { ...sp, text: val };
-      }
-      const a = posMap.get(sp.atomIds[0]);
-      const b = posMap.get(sp.atomIds[1]);
-      const c = posMap.get(sp.atomIds[2]);
-      const val = a && b && c ? `${angleDeg(a, b, c).toFixed(1)}°` : '';
-      return { ...sp, text: val };
-    });
-  }, [reaction, t, spatialSpecs]);
-
   return (
     <div className="viewport-canvas-wrap" ref={containerRef}>
+      {/* Offset Engineering-Style SVG Dimension Lines (├────────┤) clear of reacting center C* */}
+      <svg className="dimension-svg" ref={dimSvgRef} aria-hidden="true" />
+
       <div className="viewport-labels" ref={labelLayerRef} aria-hidden="true">
         {visibleLabels.map((atom) => {
           const charge = atom.charge ? atom.charge(t) : null;
@@ -1457,26 +1737,28 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
         })}
       </div>
 
-      {/* Direct in-3D distance (Å) and angle (°) callouts */}
-      <div className="viewport-labels" ref={measureLayerRef} aria-hidden="true">
-        {spatialBadgeText.map((item) => (
+      {/* Angle callout (radially offset for dynamic angles, quiet axis caption for 180° SN2) */}
+      <div className="viewport-labels" ref={angleLayerRef} aria-hidden="true">
+        {angleReadings.map((item) => (
           <div
-            key={`${reaction.id}-m-${item.id}`}
-            className={`spatial-tag spatial-tag--${item.accent}`}
+            key={`${reaction.id}-ang-${item.id}`}
+            className={item.isLinearAxis ? 'axis-caption' : 'spatial-tag spatial-tag--angle'}
           >
-            {item.text}
+            {item.isLinearAxis ? `∠ ${item.text}` : item.text}
           </div>
         ))}
       </div>
 
-      {/* Live calibrated 1.0 Å spatial scale bar */}
+      {/* Adaptive calibrated spatial scale bar */}
       {showRulers && (
         <div className="scale-bar" aria-hidden="true">
           <div className="scale-bar-track" ref={scaleBarFillRef}>
             <span className="scale-bar-tick scale-bar-tick--l" />
             <span className="scale-bar-tick scale-bar-tick--r" />
           </div>
-          <span className="scale-bar-label">1.0 Å</span>
+          <span className="scale-bar-label" ref={scaleBarLabelRef}>
+            1.0 Å
+          </span>
         </div>
       )}
     </div>

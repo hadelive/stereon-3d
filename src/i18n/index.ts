@@ -292,16 +292,16 @@ export const REACTION_TRANSLATIONS: Record<string, Record<Locale, ReactionLocale
       shortTitle: 'Carbonyl 107°',
       title: 'Cộng nucleophile vào Carbonyl theo góc 107° và Felkin–Anh',
       category: 'Hoá học Carbonyl',
-      summary: 'Nucleophile CH₃⁻ tiếp cận theo quỹ đạo Bürgi–Dunitz ~107° vào π*(C=O), lướt qua nhóm H nhỏ đối diện nhóm Cl để tạo tâm bất đối mới (2R,3S) theo mô hình Felkin–Anh.',
-      keyInsight: 'Góc 107° vừa tối đa hóa xen phủ với thùy π* lớn trên carbon vừa tránh lực đẩy từ oxy; cộng CH₃⁻ tạo trực tiếp diastereomer chính Felkin–Anh.',
+      summary: 'Nucleophile CH₃⁻ tiếp cận theo quỹ đạo Bürgi–Dunitz ~107° vào π*(C=O), lướt qua nhóm H nhỏ đối diện nhóm Cl để tạo đồng phân syn (2S,3S) theo mô hình Felkin–Anh.',
+      keyInsight: 'Góc 107° vừa tối đa hóa xen phủ với thùy π* lớn trên carbon vừa tránh lực đẩy từ oxy; cộng CH₃⁻ vào (S)-2-chloropropanal tạo trực tiếp diastereomer chính syn (2S,3S).',
       stageNames: ['Felkin–Anh', 'TS 107° ‡', 'Alkoxide']
     },
     en: {
       shortTitle: 'Carbonyl 107°',
       title: 'Carbonyl Addition — 107° Bürgi–Dunitz & Felkin–Anh',
       category: 'Carbonyl Chemistry',
-      summary: 'Methyl nucleophile (CH₃⁻) approaches at ~107° into π*(C=O), passing over the smallest α-H opposite perpendicular Cl to forge a new stereocenter in (2R,3S)-3-chlorobutan-2-olate.',
-      keyInsight: 'The 107° trajectory minimizes electrostatic repulsion from oxygen while maximizing π* overlap; adding CH₃⁻ creates a genuine new stereogenic center and Felkin–Anh diastereomer.',
+      summary: 'Methyl nucleophile (CH₃⁻) approaches at ~107° into π*(C=O), passing over the smallest α-H opposite perpendicular Cl to forge the major syn (2S,3S)-3-chlorobutan-2-olate diastereomer.',
+      keyInsight: 'The 107° trajectory minimizes electrostatic repulsion from oxygen while maximizing π* overlap; adding CH₃⁻ creates a genuine new (2S) stereocenter and syn-Felkin–Anh diastereomer.',
       stageNames: ['Felkin–Anh', '107° TS ‡', 'Alkoxide']
     }
   },

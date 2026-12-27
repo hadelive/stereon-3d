@@ -46,6 +46,26 @@ function setCyl(mesh: THREE.Object3D, a: THREE.Vector3, b: THREE.Vector3, r: num
   mesh.scale.set(r, len, r);
 }
 
+function chooseAdaptiveScaleBar(pxPerAngstrom: number): { widthPx: number; label: string } {
+  const candidates = [0.2, 0.5, 1, 2, 5, 10];
+  let best = candidates[2];
+  let bestScore = Infinity;
+  for (const c of candidates) {
+    const px = c * pxPerAngstrom;
+    const target = 76;
+    const penalty = px < 36 || px > 136 ? 1000 : 0;
+    const score = Math.abs(px - target) + penalty;
+    if (score < bestScore) {
+      bestScore = score;
+      best = c;
+    }
+  }
+  return {
+    widthPx: best * pxPerAngstrom,
+    label: `${best < 1 ? best.toFixed(1) : best.toFixed(1)} Å`
+  };
+}
+
 function createExplorerFloorGrid(halfExtent = 8): THREE.LineSegments {
   const verts: number[] = [];
   for (let i = -halfExtent; i <= halfExtent; i++) {
@@ -83,6 +103,7 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
   const labelLayerRef = useRef<HTMLDivElement | null>(null);
   const measureTagRef = useRef<HTMLDivElement | null>(null);
   const scaleBarFillRef = useRef<HTMLDivElement | null>(null);
+  const scaleBarLabelRef = useRef<HTMLSpanElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Monotonic request ID + AbortController prevent async race conditions & stale overwrites
@@ -333,14 +354,19 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
       const w = container.clientWidth;
       const h = container.clientHeight;
 
-      // Calibrated 1.0 Å spatial scale bar (only for real 3D structures)
+      // Adaptive calibrated scale bar (always true pixel length — never clamped independently of label!)
       const barEl = scaleBarFillRef.current;
-      if (barEl && w > 0) {
+      const lblEl = scaleBarLabelRef.current;
+      if (barEl && lblEl && w > 0) {
         rightVec.set(1, 0, 0).applyQuaternion(camera.quaternion).normalize();
         pOrigin.copy(controls.target).project(camera);
         pOneAng.copy(controls.target).add(rightVec).project(camera);
         const pxPerAngstrom = Math.abs(pOneAng.x - pOrigin.x) * 0.5 * w;
-        barEl.style.width = `${Math.max(24, Math.min(180, pxPerAngstrom)).toFixed(1)}px`;
+        if (pxPerAngstrom > 2) {
+          const picked = chooseAdaptiveScaleBar(pxPerAngstrom);
+          barEl.style.width = `${picked.widthPx.toFixed(1)}px`;
+          lblEl.textContent = picked.label;
+        }
       }
 
       // Floating 3D measurement tag right on caliper/arc
@@ -486,7 +512,8 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
       }
       const vdwMesh = new THREE.Mesh(shared.vdw, vdwMat);
       vdwMesh.position.copy(pos);
-      vdwMesh.scale.setScalar(style.vdwRadius * 0.72);
+      // True physical van der Waals radius matching stated r(vdW) in inspector
+      vdwMesh.scale.setScalar(style.vdwRadius);
       vdwGroup.add(vdwMesh);
     }
 
@@ -522,8 +549,13 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
       const colB = getElementStyle(molecule.atoms[b.to].element).color;
       mid.lerpVectors(posA, posB, 0.5);
       dir.subVectors(posB, posA).normalize();
-      const ref = Math.abs(dir.y) < 0.85 ? UP : new THREE.Vector3(1, 0, 0);
-      perp.crossVectors(dir, ref).normalize();
+      // Align multiple-bond separation perpendicular to camera view direction so double bonds stay visibly separated!
+      const viewDir = camera ? new THREE.Vector3().subVectors(camera.position, mid).normalize() : new THREE.Vector3(0, 0, 1);
+      perp.crossVectors(dir, viewDir);
+      if (perp.lengthSq() < 1e-4) {
+        perp.crossVectors(dir, Math.abs(dir.y) < 0.85 ? UP : new THREE.Vector3(1, 0, 0));
+      }
+      perp.normalize();
 
       if (b.order === 1.5) {
         // Aromatic bond: 1 primary sigma cylinder + 1 lighter delocalized pi-half cylinder
@@ -720,12 +752,16 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
     return null;
   }, [selectedIndices, molecule]);
 
-  const nonHydrogenAtoms = useMemo(
+  // Default to heteroatoms (N, O, Cl, Br, S, P, F, metals) + selected atoms on larger organic structures
+  // so carbon silhouettes stay crisp and uncluttered (small molecules <= 9 atoms show all non-H)
+  const labeledAtoms = useMemo(
     () =>
-      molecule.atoms.filter((a) =>
-        molecule.atoms.length > 16 ? a.element !== 'H' : true
-      ),
-    [molecule]
+      molecule.atoms.filter((a) => {
+        if (selectedIndices.includes(a.index)) return true;
+        if (molecule.atoms.length <= 9) return a.element !== 'H';
+        return a.element !== 'H' && a.element !== 'C';
+      }),
+    [molecule, selectedIndices]
   );
 
   const sourceLabel =
@@ -796,7 +832,7 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
           </div>
 
           <div className="viewport-labels" ref={labelLayerRef} aria-hidden="true">
-            {nonHydrogenAtoms.map((a) => (
+            {labeledAtoms.map((a) => (
               <div
                 key={`${molecule.name}-${a.index}`}
                 data-atom-idx={a.index}
@@ -814,12 +850,22 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
           </div>
 
           {molecule.dimension === 3 && (
-            <div className="scale-bar" aria-hidden="true">
+            <div
+              className="scale-bar"
+              title={
+                locale === 'vi'
+                  ? 'Thước tỉ lệ hiệu chuẩn tại mặt phẳng tâm phân tử'
+                  : 'Scale bar calibrated at the molecule center plane'
+              }
+              aria-hidden="true"
+            >
               <div className="scale-bar-track" ref={scaleBarFillRef}>
                 <span className="scale-bar-tick scale-bar-tick--l" />
                 <span className="scale-bar-tick scale-bar-tick--r" />
               </div>
-              <span className="scale-bar-label">1.0 Å</span>
+              <span className="scale-bar-label" ref={scaleBarLabelRef}>
+                1.0 Å
+              </span>
             </div>
           )}
 

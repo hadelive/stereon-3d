@@ -32,6 +32,16 @@ export const EnergyDiagram: React.FC<EnergyDiagramProps> = ({
   const isBlocked = Boolean(reaction.energy.blocked);
   const showPeakMarker = reaction.energy.hasInteriorPeak !== false;
   const deltaLabel = reaction.energy.deltaLabel ?? 'ΔH';
+  const isImported = reaction.provenance?.origin === 'imported';
+  const peakText = isBlocked
+    ? locale === 'vi'
+      ? 'Cản trở vdW'
+      : 'Steric barrier'
+    : isImported
+      ? locale === 'vi'
+        ? 'Đỉnh ΔE'
+        : 'ΔE peak'
+      : 'TS ‡';
 
   const { pathD, areaD, minE, maxE, toX, toY, tsX, tsY } = useMemo(() => {
     const pts: Array<{ s: number; e: number }> = [];
@@ -200,14 +210,14 @@ export const EnergyDiagram: React.FC<EnergyDiagramProps> = ({
         <path d={areaD} className="energy-area" />
         <path d={pathD} className="energy-curve" />
 
-        {showPeakMarker && (
-          <>
-            <circle cx={tsX} cy={tsY} r={3} className="energy-ts-dot" />
-            <text x={tsX} y={Math.max(13, tsY - 7)} textAnchor="middle" className="energy-ts-label">
-              {isBlocked ? (locale === 'vi' ? 'Cản trở vdW' : 'Steric barrier') : 'TS ‡'}
-            </text>
-          </>
-        )}
+          {showPeakMarker && (
+            <>
+              <circle cx={tsX} cy={tsY} r={3} className="energy-ts-dot" />
+              <text x={tsX} y={Math.max(13, tsY - 7)} textAnchor="middle" className="energy-ts-label">
+                {peakText}
+              </text>
+            </>
+          )}
 
         {isQualitative ? (
           <>

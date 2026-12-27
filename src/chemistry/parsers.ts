@@ -241,10 +241,16 @@ export function parseSdfV2000(
     if (!line || line.length < 32) {
       throw new Error(`File V2000 lỗi tại dòng nguyên tử #${i + 1}: thiếu tọa độ hoặc ký hiệu nguyên tố.`);
     }
-    const x = Number(line.slice(0, 10).trim());
-    const y = Number(line.slice(10, 20).trim());
-    const z = Number(line.slice(20, 30).trim());
+    const xStr = line.slice(0, 10).trim();
+    const yStr = line.slice(10, 20).trim();
+    const zStr = line.slice(20, 30).trim();
     const rawEl = line.slice(31, 34).trim();
+    if (!xStr || !yStr || !zStr) {
+      throw new Error(`File V2000 lỗi tại nguyên tử #${i + 1}: ô tọa độ bị bỏ trống.`);
+    }
+    const x = Number(xStr);
+    const y = Number(yStr);
+    const z = Number(zStr);
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z) || !/^[A-Za-z]{1,2}$/.test(rawEl)) {
       throw new Error(`File V2000 lỗi tại nguyên tử #${i + 1}: tọa độ hoặc nguyên tố không hợp lệ.`);
     }
@@ -266,25 +272,41 @@ export function parseSdfV2000(
     if (!line || line.length < 9) {
       throw new Error(`File V2000 bị cắt ngắn tại dòng liên kết #${i + 1}.`);
     }
-    const a1 = parseInt(line.slice(0, 3).trim(), 10) - 1;
-    const a2 = parseInt(line.slice(3, 6).trim(), 10) - 1;
-    const rawOrder = parseInt(line.slice(6, 9).trim(), 10);
-    if (a1 >= 0 && a2 >= 0 && a1 < rawAtoms.length && a2 < rawAtoms.length) {
-      bonds.push({
-        from: a1,
-        to: a2,
-        order: rawOrder === 4 ? 1.5 : rawOrder >= 1 && rawOrder <= 3 ? rawOrder : 1
-      });
+    const a1Str = line.slice(0, 3).trim();
+    const a2Str = line.slice(3, 6).trim();
+    const ordStr = line.slice(6, 9).trim();
+    const a1 = parseInt(a1Str, 10) - 1;
+    const a2 = parseInt(a2Str, 10) - 1;
+    const rawOrder = parseInt(ordStr, 10);
+    if (
+      !Number.isFinite(a1) ||
+      !Number.isFinite(a2) ||
+      a1 < 0 ||
+      a2 < 0 ||
+      a1 >= rawAtoms.length ||
+      a2 >= rawAtoms.length ||
+      a1 === a2
+    ) {
+      throw new Error(`File V2000 lỗi liên kết #${i + 1}: chỉ số nguyên tử nằm ngoài phạm vi.`);
     }
+    if (![1, 2, 3, 4].includes(rawOrder)) {
+      throw new Error(`File V2000 lỗi liên kết #${i + 1}: bậc liên kết không được hỗ trợ (${ordStr}).`);
+    }
+    bonds.push({
+      from: a1,
+      to: a2,
+      order: rawOrder === 4 ? 1.5 : rawOrder
+    });
   }
 
+  // Unmarked planar MOL/SDF files (all z = 0 with >3 atoms and no explicit '3D' tag) are treated as 2D!
   const dimension: 2 | 3 =
     forcedDimension ??
     (dimToken === '2D'
       ? 2
       : dimToken === '3D'
         ? 3
-        : maxAbsZ < 1e-4 && rawAtoms.length > 3 && source === 'pubchem'
+        : maxAbsZ < 1e-4 && rawAtoms.length > 3
           ? 2
           : 3);
 

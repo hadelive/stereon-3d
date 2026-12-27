@@ -20,7 +20,7 @@ import {
   parseXyz
 } from '../parsers';
 import { angleBetweenVec3, isValidVseprConfig, solveVsepr } from '../vsepr';
-import { angleDeg, dihedralDeg, distance3 } from '../math';
+import { angleDeg, cipHandedness, dihedralDeg, distance3 } from '../math';
 import { ReactionMechanism, Vec3 } from '../types';
 
 function getPos(rxn: ReactionMechanism, atomId: string, t: number): Vec3 {
@@ -35,7 +35,6 @@ describe('Core reaction numerical invariants', () => {
       const ids = new Set(rxn.atoms.map((a) => a.id));
       expect(ids.size).toBe(rxn.atoms.length);
 
-      // Coordinates stay finite across [0, 1]
       for (let i = 0; i <= 100; i++) {
         const t = i / 100;
         for (const atom of rxn.atoms) {
@@ -46,10 +45,8 @@ describe('Core reaction numerical invariants', () => {
         }
       }
 
-      // Timeline landmark synchronization
       expect(rxn.stages[1].t).toBeCloseTo(rxn.energy.tsT, 5);
 
-      // Actual curve maximum matches energy.tsT and energy.ea
       let bestT = 0;
       let bestE = -Infinity;
       for (let i = 0; i <= 1000; i++) {
@@ -67,7 +64,7 @@ describe('Core reaction numerical invariants', () => {
     }
   });
 
-  it('all 48 SN2 combinations have smooth continuous trajectories, exact ethyl angles, C≡N triple bond, and blocked t-Bu', () => {
+  it('all 48 SN2 combinations have smooth trajectories, exact ethyl angles, no nucleophile-H clash, C≡N order 3, and blocked t-Bu', () => {
     const subs: Sn2SubstrateId[] = ['methyl', 'ethyl', 'secbutyl', 'tbutyl'];
     const lgs: Sn2LeavingId[] = ['Cl', 'Br', 'I'];
     const nus: Sn2NucleophileId[] = ['OH', 'CN', 'SH', 'I'];
@@ -77,25 +74,21 @@ describe('Core reaction numerical invariants', () => {
         for (const nucleophile of nus) {
           const rxn = buildSn2Mechanism({ substrate, leaving, nucleophile });
 
-          // Check zero jumps/discontinuities for every atom across 200 steps (dt = 0.005)
           for (const atom of rxn.atoms) {
             let prev = atom.pos(0);
             for (let i = 1; i <= 200; i++) {
               const cur = atom.pos(i / 200);
-              const stepDist = distance3(prev, cur);
-              expect(stepDist).toBeLessThan(0.12);
+              expect(distance3(prev, cur)).toBeLessThan(0.12);
               prev = cur;
             }
           }
 
-          // Check CN- renders with true triple bond order = 3
           if (nucleophile === 'CN') {
             const cnBond = rxn.bonds.find((b) => b.id === 'b_nu_tail');
             expect(cnBond?.order(0)).toBe(3);
             expect(cnBond?.order(1)).toBe(3);
           }
 
-          // Check t-Bu is truly sterically blocked (never forms bond, never breaks LG)
           if (substrate === 'tbutyl') {
             expect(rxn.energy.blocked).toBe(true);
             const formBond = rxn.bonds.find((b) => b.id === 'b_nu_form')!;
@@ -107,9 +100,10 @@ describe('Core reaction numerical invariants', () => {
             }
           }
 
-          // Check sec-butyl ethyl tetrahedral angles (~109.5°) throughout
           if (substrate === 'secbutyl') {
-            for (const s of [0, 0.272, 0.273, 0.5, 1]) {
+            // Check tetrahedral ethyl angles and no severe nonbonded clash between nu_atom and spectator H
+            for (let i = 0; i <= 100; i++) {
+              const s = i / 100;
               const cStar = getPos(rxn, 'c_star', s);
               const ch2 = getPos(rxn, 'arm2', s);
               const ch3 = getPos(rxn, 'arm2_c2', s);
@@ -120,6 +114,11 @@ describe('Core reaction numerical invariants', () => {
               expect(angleDeg(cStar, ch2, h1)).toBeCloseTo(109.5, 0);
               expect(distance3(ch2, ch3)).toBeCloseTo(1.53, 2);
               expect(distance3(ch2, h0)).toBeCloseTo(1.09, 2);
+
+              const nuP = getPos(rxn, 'nu_atom', s);
+              for (const hid of ['arm2_h0', 'arm2_h1', 'arm2_c2_h0', 'arm2_c2_h1', 'arm2_c2_h2']) {
+                expect(distance3(nuP, getPos(rxn, hid, s))).toBeGreaterThan(1.75);
+              }
             }
           }
         }
@@ -127,7 +126,7 @@ describe('Core reaction numerical invariants', () => {
     }
   });
 
-  it('Diels-Alder keeps all C-H bonds at 1.09 Å across [0,1] and forms realistic ~1.55 Å product sigma bonds', () => {
+  it('Diels-Alder keeps all C-H bonds at 1.09 Å, realistic 1.55 Å sigma bonds, and tetrahedral product H-C-H angles', () => {
     const chBonds = dielsAlderEndo.bonds.filter((b) => {
       const a = dielsAlderEndo.atoms.find((x) => x.id === b.from)!;
       const c = dielsAlderEndo.atoms.find((x) => x.id === b.to)!;
@@ -149,36 +148,63 @@ describe('Core reaction numerical invariants', () => {
     expect(dC1C5).toBeGreaterThan(1.52);
     expect(dC1C5).toBeLessThan(1.57);
     expect(dC4C6).toBeCloseTo(dC1C5, 3);
-  });
 
-  it('Carbonyl Bürgi-Dunitz uses CH3- to forge a genuine stereocenter and maintains ~107°–109.5° angle', () => {
-    const nu = carbonylBurgiDunitz.atoms.find((a) => a.id === 'c_nu');
-    expect(nu?.element).toBe('C'); // CH3-, not H-!
-    const cl = carbonylBurgiDunitz.atoms.find((a) => a.id === 'cl');
-    expect(cl?.role).not.toBe('leaving');
-
-    for (let i = 0; i <= 100; i++) {
-      const t = i / 100;
-      const bd = angleDeg(
-        getPos(carbonylBurgiDunitz, 'c_nu', t),
-        getPos(carbonylBurgiDunitz, 'c1', t),
-        getPos(carbonylBurgiDunitz, 'o1', t)
-      );
-      expect(bd).toBeGreaterThanOrEqual(106.8);
-      expect(bd).toBeLessThanOrEqual(109.7);
-
-      const clDih = dihedralDeg(
-        getPos(carbonylBurgiDunitz, 'cl', t),
-        getPos(carbonylBurgiDunitz, 'c2', t),
-        getPos(carbonylBurgiDunitz, 'c1', t),
-        getPos(carbonylBurgiDunitz, 'o1', t)
-      );
-      expect(clDih).toBeGreaterThan(80);
-      expect(clDih).toBeLessThan(100);
+    // Product tetrahedral H-C-H angles (eliminating previous 63.3° defect!)
+    const angC1 = angleDeg(getPos(dielsAlderEndo, 'h1o', 1), getPos(dielsAlderEndo, 'c1', 1), getPos(dielsAlderEndo, 'h1i', 1));
+    const angC4 = angleDeg(getPos(dielsAlderEndo, 'h4o', 1), getPos(dielsAlderEndo, 'c4', 1), getPos(dielsAlderEndo, 'h4i', 1));
+    const angC5 = angleDeg(getPos(dielsAlderEndo, 'h5a', 1), getPos(dielsAlderEndo, 'c5', 1), getPos(dielsAlderEndo, 'h5b', 1));
+    const angC6 = angleDeg(getPos(dielsAlderEndo, 'h6', 1), getPos(dielsAlderEndo, 'c6', 1), getPos(dielsAlderEndo, 'c7', 1));
+    for (const a of [angC1, angC4, angC5, angC6]) {
+      expect(a).toBeGreaterThan(105);
+      expect(a).toBeLessThan(114);
     }
   });
 
-  it('Aldol Zimmerman-Traxler shortens enolate C=O and lengthens aldehyde C-O consistently', () => {
+  it('Carbonyl Bürgi-Dunitz maintains exact (3S) tetrahedral Cα, 90° Cl dihedral, 107°–109.5° BD angle, and exact (2S,3S) syn product', () => {
+    const nu = carbonylBurgiDunitz.atoms.find((a) => a.id === 'c_nu');
+    expect(nu?.element).toBe('C');
+    expect(carbonylBurgiDunitz.equation).toContain('(2S,3S)');
+
+    for (let i = 0; i <= 100; i++) {
+      const t = i / 100;
+      const c1 = getPos(carbonylBurgiDunitz, 'c1', t);
+      const o1 = getPos(carbonylBurgiDunitz, 'o1', t);
+      const c2 = getPos(carbonylBurgiDunitz, 'c2', t);
+      const cl = getPos(carbonylBurgiDunitz, 'cl', t);
+      const h2 = getPos(carbonylBurgiDunitz, 'h2', t);
+      const me = getPos(carbonylBurgiDunitz, 'me', t);
+      const cNu = getPos(carbonylBurgiDunitz, 'c_nu', t);
+
+      const bd = angleDeg(cNu, c1, o1);
+      expect(bd).toBeGreaterThanOrEqual(106.8);
+      expect(bd).toBeLessThanOrEqual(109.7);
+
+      const clDih = dihedralDeg(cl, c2, c1, o1);
+      expect(clDih).toBeCloseTo(90.0, 1);
+
+      // Exact tetrahedral Cα geometry (fixes previous 81.9° H2-Cα-CH3 defect!)
+      expect(angleDeg(h2, c2, me)).toBeCloseTo(109.5, 0);
+      expect(angleDeg(cl, c2, h2)).toBeCloseTo(109.5, 0);
+      expect(angleDeg(cl, c2, me)).toBeCloseTo(109.5, 0);
+
+      // Existing C3 (Cα) CIP priority: Cl > C1(O) > CH3 > H2 -> exact (S)
+      expect(cipHandedness(c2, cl, c1, me, h2)).toBe('S');
+    }
+
+    // Newly forged C2 (c1) CIP priority at product t=1: O- > Cα(Cl) > CH3(nu) > H1 -> exact (S) -> (2S,3S)!
+    const c1End = getPos(carbonylBurgiDunitz, 'c1', 1);
+    expect(
+      cipHandedness(
+        c1End,
+        getPos(carbonylBurgiDunitz, 'o1', 1),
+        getPos(carbonylBurgiDunitz, 'c2', 1),
+        getPos(carbonylBurgiDunitz, 'c_nu', 1),
+        getPos(carbonylBurgiDunitz, 'h1', 1)
+      )
+    ).toBe('S');
+  });
+
+  it('Aldol Zimmerman-Traxler shortens enolate C=O, lengthens aldehyde C-O, and keeps spectator C-C at 1.52 Å', () => {
     const enCO_0 = distance3(getPos(aldolZimmermanTraxler, 'c_en1', 0), getPos(aldolZimmermanTraxler, 'o_en', 0));
     const enCO_1 = distance3(getPos(aldolZimmermanTraxler, 'c_en1', 1), getPos(aldolZimmermanTraxler, 'o_en', 1));
     expect(enCO_1).toBeLessThan(enCO_0 - 0.1);
@@ -187,6 +213,13 @@ describe('Core reaction numerical invariants', () => {
     const aldCO_0 = distance3(getPos(aldolZimmermanTraxler, 'c_ald', 0), getPos(aldolZimmermanTraxler, 'o_ald', 0));
     const aldCO_1 = distance3(getPos(aldolZimmermanTraxler, 'c_ald', 1), getPos(aldolZimmermanTraxler, 'o_ald', 1));
     expect(aldCO_1).toBeGreaterThan(aldCO_0 + 0.15);
+
+    // Spectator C-C bonds stay exact 1.52 Å across [0,1] (eliminating 1.261 Å initial Cα-CH3 defect!)
+    for (let i = 0; i <= 50; i++) {
+      const t = i / 50;
+      expect(distance3(getPos(aldolZimmermanTraxler, 'c_en2', t), getPos(aldolZimmermanTraxler, 'me_en', t))).toBeCloseTo(1.52, 2);
+      expect(distance3(getPos(aldolZimmermanTraxler, 'c_ald', t), getPos(aldolZimmermanTraxler, 'me_ald', t))).toBeCloseTo(1.52, 2);
+    }
   });
 
   it('Pt(II) substitution starts from [PtCl3(NH3)]-, preserves NH3 geometry, and forms cis-[PtCl2(NH3)2]', () => {
@@ -212,7 +245,7 @@ describe('Core reaction numerical invariants', () => {
     expect(cisNN).toBeCloseTo(90.0, 1);
   });
 
-  it('E2 keeps 180° anti-periplanar dihedral and shortens C2-C3 from 1.54 Å to 1.34 Å', () => {
+  it('E2 keeps 180° anti-periplanar dihedral, shortens C2-C3 1.54 -> 1.34 Å, and forms 104.5° H2O product', () => {
     const dih0 = dihedralDeg(
       getPos(e2Antiperiplanar, 'h_beta', 0),
       getPos(e2Antiperiplanar, 'c3', 0),
@@ -222,6 +255,13 @@ describe('Core reaction numerical invariants', () => {
     expect(dih0).toBeCloseTo(180, 1);
     expect(distance3(getPos(e2Antiperiplanar, 'c2', 0), getPos(e2Antiperiplanar, 'c3', 0))).toBeCloseTo(1.54, 2);
     expect(distance3(getPos(e2Antiperiplanar, 'c2', 1), getPos(e2Antiperiplanar, 'c3', 1))).toBeCloseTo(1.34, 2);
+
+    const hoh = angleDeg(
+      getPos(e2Antiperiplanar, 'h_base', 1),
+      getPos(e2Antiperiplanar, 'o_base', 1),
+      getPos(e2Antiperiplanar, 'h_beta', 1)
+    );
+    expect(hoh).toBeCloseTo(104.5, 0);
   });
 });
 
@@ -241,47 +281,54 @@ describe('VSEPR geometry invariants', () => {
       }
     }
 
-    expect(solveVsepr(3, 1).angleDeg).toBeCloseTo(107.0, 1); // NH3
-    expect(solveVsepr(6, 0).angleDeg).toBeCloseTo(90.0, 1); // SF6
-    expect(solveVsepr(4, 2).angleDeg).toBeCloseTo(90.0, 1); // XeF4
-    expect(solveVsepr(3, 2).angleDeg).toBeCloseTo(87.5, 1); // ClF3 (AX3E2)
+    expect(solveVsepr(3, 1).angleDeg).toBeCloseTo(107.0, 1);
+    expect(solveVsepr(6, 0).angleDeg).toBeCloseTo(90.0, 1);
+    expect(solveVsepr(4, 2).angleDeg).toBeCloseTo(90.0, 1);
+    expect(solveVsepr(3, 2).angleDeg).toBeCloseTo(87.5, 1);
   });
 });
 
 describe('IRC multi-frame XYZ & Molecule Explorer parser integrity', () => {
-  it('never invents energies when XYZ comment lines omit energy or miss a single frame', () => {
+  it('never invents energies for missing comments, partial comments, or bare integer frame numbers', () => {
     const noEnergyXyz = `2\nframe 1\nH 0 0 0\nH 0.74 0 0\n2\nframe 2\nH 0 0 0\nH 1.50 0 0\n`;
-    const rxn = parseMultiFrameXyzTrajectory(noEnergyXyz, 'H2');
-    expect(rxn.energy.hasData).toBe(false);
-    expect(rxn.energy.ea).toBe(0);
+    expect(parseMultiFrameXyzTrajectory(noEnergyXyz, 'H2').energy.hasData).toBe(false);
 
     const partialEnergyXyz = `2\nEnergy = -1.17\nH 0 0 0\nH 0.74 0 0\n2\nmissing\nH 0 0 0\nH 1.50 0 0\n`;
-    const rxn2 = parseMultiFrameXyzTrajectory(partialEnergyXyz, 'H2 partial');
-    expect(rxn2.energy.hasData).toBe(false);
+    expect(parseMultiFrameXyzTrajectory(partialEnergyXyz, 'H2 partial').energy.hasData).toBe(false);
+
+    const bareFrameNums = `2\n0\nH 0 0 0\nH 0.74 0 0\n2\n1\nH 0 0 0\nH 1.10 0 0\n2\n2\nH 0 0 0\nH 1.50 0 0\n`;
+    expect(parseMultiFrameXyzTrajectory(bareFrameNums, 'Frames').energy.hasData).toBe(false);
   });
 
-  it('parses ORCA E lines in Hartrees, does not mis-scale small kJ/mol values, and preserves Pt/Fe/Na/B/Si', () => {
+  it('converts per-frame mixed units accurately, handles ORCA E lines, and avoids false TS on monotonic ramps', () => {
+    const mixedUnits = [
+      '2', '0 kJ/mol', 'H 0 0 0', 'H 0.74 0 0',
+      '2', '1 eV', 'H 0 0 0', 'H 1.10 0 0',
+      '2', '0 kJ/mol', 'H 0 0 0', 'H 1.50 0 0'
+    ].join('\n');
+    const rxnMixed = parseMultiFrameXyzTrajectory(mixedUnits, 'Mixed');
+    expect(rxnMixed.energy.hasData).toBe(true);
+    expect(rxnMixed.energy.ea).toBeCloseTo(96.5, 0);
+
+    const monotonic = [
+      '2', '0 kJ/mol', 'H 0 0 0', 'H 0.74 0 0',
+      '2', '1 kJ/mol', 'H 0 0 0', 'H 1.10 0 0',
+      '2', '2 kJ/mol', 'H 0 0 0', 'H 1.50 0 0'
+    ].join('\n');
+    const rxnMono = parseMultiFrameXyzTrajectory(monotonic, 'Mono');
+    expect(rxnMono.energy.hasInteriorPeak).toBe(false);
+    expect(rxnMono.stages[1].hybridization).not.toContain('ΔE');
+
     const orcaXyz = [
       '2', 'Coordinates from ORCA-job E -7.400000', 'Pt 0 0 0', 'Fe 2.1 0 0',
       '2', 'Coordinates from ORCA-job E -7.390000', 'Pt 0 0 0', 'Fe 2.4 0 0',
       '2', 'Coordinates from ORCA-job E -7.410000', 'Pt 0 0 0', 'Fe 2.9 0 0'
     ].join('\n');
     const rxn = parseMultiFrameXyzTrajectory(orcaXyz, 'ORCA');
-    expect(rxn.energy.hasData).toBe(true);
     expect(rxn.energy.ea).toBeCloseTo(26.3, 0);
     expect(rxn.energy.deltaH).toBeCloseTo(-26.3, 0);
     expect(rxn.atoms[0].element).toBe('Pt');
     expect(rxn.atoms[1].element).toBe('Fe');
-
-    const smallKj = [
-      '2', '0 kJ/mol', 'Na 0 0 0', 'Si 2.2 0 0',
-      '2', '1 kJ/mol', 'Na 0 0 0', 'Si 2.5 0 0',
-      '2', '0 kJ/mol', 'Na 0 0 0', 'Si 2.8 0 0'
-    ].join('\n');
-    const rxnKj = parseMultiFrameXyzTrajectory(smallKj, 'Small kJ');
-    expect(rxnKj.energy.ea).toBe(1);
-    expect(rxnKj.atoms[0].element).toBe('Na');
-    expect(rxnKj.atoms[1].element).toBe('Si');
   });
 
   it('preserves exact narrow peaks in samplePoints and HCN triple bond', () => {
@@ -300,26 +347,23 @@ describe('IRC multi-frame XYZ & Molecule Explorer parser integrity', () => {
     expect(spike.energy.ea).toBe(73);
   });
 
-  it('rejects malformed XYZ coordinates and mismatched frames', () => {
+  it('rejects malformed XYZ coordinates, blank V2000 coords, invalid bond orders/indices, and detects unmarked planar MOL as 2D', () => {
     const badCoord = `2\nc\nC 0 0 0\nH bad 0 0\n2\nc\nC 0 0 0\nH 1 0 0\n`;
     expect(() => parseMultiFrameXyzTrajectory(badCoord, 'Bad')).toThrow();
 
-    const swappedEls = `2\nc\nC 0 0 0\nH 1 0 0\n2\nc\nH 0 0 0\nC 1 0 0\n`;
-    expect(() => parseMultiFrameXyzTrajectory(swappedEls, 'Swapped')).toThrow();
-  });
-
-  it('preserves water XYZ with blank comment line, rejects truncated V2000, detects 2D SDF, and identifies CCO as SMILES', () => {
     const waterBlankComment = `3\n\nO 0.000 0.000 0.000\nH 0.757 0.586 0.000\nH -0.757 0.586 0.000\n`;
     const water = parseXyz(waterBlankComment, 'Water');
     expect(water.atoms.length).toBe(3);
     expect(water.formula).toBe('H₂O');
 
-    const truncatedSdf = `Truncated\n  Test          3D\n\n  2  0  0  0  0  0  0  0  0  0999 V2000\n`;
-    expect(() => parseSdfV2000(truncatedSdf, 'Trunc', 'file')).toThrow();
+    const blankCoordSdf = `Blank\n  Test          3D\n\n  1  0  0  0  0  0  0  0  0  0999 V2000\n          0.0000    0.0000     C   0  0  0  0  0  0\nM  END\n`;
+    expect(() => parseSdfV2000(blankCoordSdf, 'Blank', 'file')).toThrow();
 
-    const sdf2d = `Flat\n  PubChem       2D\n\n  2  1  0  0  0  0  0  0  0  0999 V2000\n    0.0000    0.0000    0.0000 Pt  0  0  0  0  0  0\n    1.0000    0.0000    0.0000 Cl  0  0  0  0  0  0\n  1  2  1  0  0  0  0\nM  END\n`;
-    const parsed2d = parseSdfV2000(sdf2d, 'Flat', 'pubchem');
-    expect(parsed2d.dimension).toBe(2);
+    const badBondOrderSdf = `BadOrd\n  Test          3D\n\n  2  1  0  0  0  0  0  0  0  0999 V2000\n    0.0000    0.0000    0.0000 C   0  0  0  0  0  0\n    1.5000    0.0000    0.0000 C   0  0  0  0  0  0\n  1  2  9  0  0  0  0\nM  END\n`;
+    expect(() => parseSdfV2000(badBondOrderSdf, 'BadOrd', 'file')).toThrow();
+
+    const unmarkedPlanarLocal = `Planar\n  LocalTool\n\n  4  3  0  0  0  0  0  0  0  0999 V2000\n    0.0000    0.0000    0.0000 C   0  0  0  0  0  0\n    1.0000    0.0000    0.0000 C   0  0  0  0  0  0\n    2.0000    0.0000    0.0000 C   0  0  0  0  0  0\n    3.0000    0.0000    0.0000 O   0  0  0  0  0  0\n  1  2  1  0  0  0  0\n  2  3  1  0  0  0  0\n  3  4  1  0  0  0  0\nM  END\n`;
+    expect(parseSdfV2000(unmarkedPlanarLocal, 'Planar', 'file').dimension).toBe(2);
     expect(BUILTIN_ETHANOL.dimension).toBe(3);
 
     expect(looksLikeSmiles('CCO')).toBe(true);

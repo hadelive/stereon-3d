@@ -42,21 +42,21 @@ const c4Pos = (t: number): Vec3 => bezier3([1.42, 1.55, 0.02], [1.42, 0.98, 0.08
 const c5Pos = (t: number): Vec3 => bezier3([-0.67, -1.55, 0.65], [-0.72, -0.82, 0.94], [-0.77, -0.34, 1.21], t, TS_T);
 const c6Pos = (t: number): Vec3 => bezier3([0.67, -1.55, 0.65], [0.72, -0.82, 0.94], [0.77, -0.34, 1.21], t, TS_T);
 
-// Diene hydrogens: exact 1.09 Å from parent carbons across entire trajectory
-const h1OutPos = anchoredDir(c1Pos, [-0.99, 0.0, 0.14], [-0.88, 0.46, 0.12], 1.09);
-const h1InPos = anchoredDir(c1Pos, [0.42, 0.0, 0.91], [-0.04, 0.72, 0.69], 1.09);
+// Diene hydrogens: exact 1.09 Å and exact tetrahedral product H-C-H = 109.5° on C1 & C4!
+const h1OutPos = anchoredDir(c1Pos, [-0.99, 0.0, 0.14], [-0.904, -0.392, -0.169], 1.09);
+const h1InPos = anchoredDir(c1Pos, [0.42, 0.0, 0.91], [-0.10, 0.95, 0.297], 1.09);
 const h2Pos = anchoredDir(c2Pos, [-0.50, 0.0, -0.866], [-0.50, 0.12, -0.858], 1.09);
 const h3Pos = anchoredDir(c3Pos, [0.50, 0.0, -0.866], [0.50, 0.12, -0.858], 1.09);
-const h4OutPos = anchoredDir(c4Pos, [0.99, 0.0, 0.14], [0.88, 0.46, 0.12], 1.09);
-const h4InPos = anchoredDir(c4Pos, [-0.42, 0.0, 0.91], [0.04, 0.72, 0.69], 1.09);
+const h4OutPos = anchoredDir(c4Pos, [0.99, 0.0, 0.14], [0.904, -0.392, -0.169], 1.09);
+const h4InPos = anchoredDir(c4Pos, [-0.42, 0.0, 0.91], [0.10, 0.95, 0.297], 1.09);
 
-// Dienophile hydrogens on C5 & C6: exact 1.09 Å and smooth sp2 -> sp3 rehybridization!
+// Dienophile hydrogens on C5 & C6: exact 1.09 Å and exact tetrahedral product H-C-H = 109.5°!
 const h5aPos = anchoredDir(c5Pos, [-0.50, 0.0, 0.866], [-0.31, 0.40, 0.86], 1.09);
 const h5bPos = anchoredDir(c5Pos, [-0.50, 0.0, -0.866], [-0.31, -0.95, -0.06], 1.09);
 const h6Pos = anchoredDir(c6Pos, [0.50, 0.0, 0.866], [0.31, 0.40, 0.86], 1.09);
 
 // Aldehyde group (-CHO) tucked ENDO underneath C3-C2 at exact 1.48 Å C6-C7, 1.21 Å C7=O8, 1.09 Å C7-H7
-const c7Pos = anchoredDir(c6Pos, [0.50, 0.0, -0.866], [0.31, -0.94, -0.14], 1.48);
+const c7Pos = anchoredDir(c6Pos, [0.50, 0.0, -0.866], [0.31, -0.95, -0.06], 1.48);
 const o8Pos = anchoredDir(c7Pos, [-0.50, 0.0, -0.866], [-0.48, -0.42, -0.77], 1.21);
 const h7Pos = anchoredDir(c7Pos, [0.99, 0.0, 0.10], [0.92, 0.10, -0.38], 1.09);
 

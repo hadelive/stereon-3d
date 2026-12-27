@@ -1525,7 +1525,80 @@
   line-height: 1.45;
 }
 
-/* Direct in-3D distance (Å) and angle (°) spatial callouts */
+/* Direct in-3D distance (Å) and angle (°) spatial callouts & engineering SVG dimension lines */
+.dimension-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.dim-ext {
+  stroke: var(--border-strong);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.dim-bar,
+.dim-tick {
+  stroke: var(--text-secondary);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+
+.dim-pill {
+  fill: var(--bg-rail);
+  stroke: var(--border-strong);
+  stroke-width: 1;
+}
+
+.dim-text {
+  fill: var(--text-primary);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.dim-group--forming .dim-bar,
+.dim-group--forming .dim-tick,
+.dim-group--forming .dim-pill {
+  stroke: var(--bond-forming);
+}
+
+.dim-group--forming .dim-text {
+  fill: var(--bond-forming);
+}
+
+.dim-group--breaking .dim-bar,
+.dim-group--breaking .dim-tick,
+.dim-group--breaking .dim-pill {
+  stroke: var(--bond-breaking);
+}
+
+.dim-group--breaking .dim-text {
+  fill: var(--bond-breaking);
+}
+
+.axis-caption {
+  position: absolute;
+  top: 0;
+  left: 0;
+  padding: 4px 8px;
+  border-radius: var(--radius-xs);
+  background-color: var(--bg-rail);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: var(--shadow-subtle);
+  opacity: 0;
+  will-change: transform;
+}
+
 .spatial-tag {
   position: absolute;
   top: 0;

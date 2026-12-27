@@ -3,8 +3,11 @@ import {
   addVec3,
   bezier3,
   lerp,
+  lerpVec3,
   methylHydrogens,
+  normVec3,
   reactionEnergyCurve,
+  scaleVec3,
   smootherstep,
   smoothstep
 } from '../math';
@@ -19,14 +22,17 @@ const c2Pos = (t: number): Vec3 => [lerp(0.77, 0.67, smootherstep(0, 1, t)), 0, 
 const c3Pos = (t: number): Vec3 => [lerp(-0.77, -0.67, smootherstep(0, 1, t)), 0, 0];
 
 const hBetaPos = (t: number): Vec3 =>
-  bezier3([-1.13, 1.03, 0], [-1.32, 1.48, 0], [-1.85, 2.55, 0], t, TS_T);
+  bezier3([-1.13, 1.03, 0], [-1.32, 1.48, 0], [-1.85, 2.54, 0], t, TS_T);
 
 const oBasePos = (t: number): Vec3 =>
   bezier3([-1.95, 3.2, 0], [-1.62, 2.68, 0], [-2.05, 3.48, 0], t, TS_T);
 
+// Product H2O keeps exact O-H = 0.96 Å and ∠H-O-H = 104.5°!
 const hBasePos = (t: number): Vec3 => {
   const o = oBasePos(t);
-  return [o[0] - 0.88, o[1] + 0.36, 0.15];
+  const s = smootherstep(0, 1, t);
+  const dir = normVec3(lerpVec3([-0.92, 0.37, 0.14], [-0.999, 0.041, 0], s));
+  return addVec3(o, scaleVec3(dir, 0.96));
 };
 
 const brPos = (t: number): Vec3 =>

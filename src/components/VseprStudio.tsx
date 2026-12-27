@@ -54,6 +54,31 @@ function createVseprFloorGrid(halfExtent = 5): THREE.LineSegments {
   return new THREE.LineSegments(geo, mat);
 }
 
+const UP_AXIS = new THREE.Vector3(0, 1, 0);
+const X_AXIS = new THREE.Vector3(1, 0, 0);
+const _slerpAxis = new THREE.Vector3();
+const _slerpQuat = new THREE.Quaternion();
+
+/**
+ * Spherical rotation step from `cur` toward `target` unit vector with deterministic antiparallel
+ * fallback (prevents SF6 -> CO2 stall/collapse).
+ */
+function slerpDirection(cur: THREE.Vector3, target: THREE.Vector3, alpha: number) {
+  const dot = Math.max(-1, Math.min(1, cur.dot(target)));
+  if (dot > 0.9999) {
+    cur.copy(target);
+    return;
+  }
+  const angle = Math.acos(dot);
+  if (dot < -0.999) {
+    _slerpAxis.crossVectors(cur, Math.abs(cur.y) < 0.85 ? UP_AXIS : X_AXIS).normalize();
+  } else {
+    _slerpAxis.crossVectors(cur, target).normalize();
+  }
+  _slerpQuat.setFromAxisAngle(_slerpAxis, angle * alpha);
+  cur.applyQuaternion(_slerpQuat).normalize();
+}
+
 interface VseprStudioProps {
   locale: Locale;
   strings: UiStrings;
@@ -88,7 +113,6 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const angleTagRef = useRef<HTMLDivElement | null>(null);
-  const scaleBarFillRef = useRef<HTMLDivElement | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const autoRotateRef = useRef(autoRotate);
@@ -285,9 +309,6 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
     const tmpA = new THREE.Vector3();
     const tmpB = new THREE.Vector3();
     const midProj = new THREE.Vector3();
-    const rightVec = new THREE.Vector3();
-    const pOrigin = new THREE.Vector3();
-    const pOneAng = new THREE.Vector3();
     const bondLen = 1.65;
 
     let raf = 0;
@@ -309,7 +330,7 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
           slot.curDir.copy(want);
           slot.active = true;
         } else {
-          slot.curDir.lerp(want, 0.14).normalize();
+          slerpDirection(slot.curDir, want, 0.16);
         }
 
         const isDouble = (tgt.bondOrders[i] ?? 1) === 2;
@@ -361,7 +382,7 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
           slot.curDir.copy(want);
           slot.active = true;
         } else {
-          slot.curDir.lerp(want, 0.14).normalize();
+          slerpDirection(slot.curDir, want, 0.16);
         }
         if (!vis) continue;
 
@@ -441,15 +462,6 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
       }
 
       renderer.render(scene, camera);
-
-      const barEl = scaleBarFillRef.current;
-      if (barEl && container.clientWidth > 0) {
-        rightVec.set(1, 0, 0).applyQuaternion(camera.quaternion).normalize();
-        pOrigin.copy(controls.target).project(camera);
-        pOneAng.copy(controls.target).add(rightVec).project(camera);
-        const pxPerAngstrom = Math.abs(pOneAng.x - pOrigin.x) * 0.5 * container.clientWidth;
-        barEl.style.width = `${Math.max(24, Math.min(180, pxPerAngstrom)).toFixed(1)}px`;
-      }
     };
     animate();
 
@@ -569,14 +581,6 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
             <div ref={angleTagRef} className="angle-tag">
               {solved.angleDeg.toFixed(1)}°
             </div>
-          </div>
-
-          <div className="scale-bar" aria-hidden="true">
-            <div className="scale-bar-track" ref={scaleBarFillRef}>
-              <span className="scale-bar-tick scale-bar-tick--l" />
-              <span className="scale-bar-tick scale-bar-tick--r" />
-            </div>
-            <span className="scale-bar-label">1.0 Å</span>
           </div>
 
           {overlay}

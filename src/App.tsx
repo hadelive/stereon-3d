@@ -79,7 +79,10 @@ function readInitialUrlState(): {
   return { mode, rxnId, lang, present, sn2: { substrate, leaving, nucleophile } };
 }
 
-const DEFAULT_IRC_MECHANISM = parseMultiFrameXyzTrajectory(SAMPLE_HCN_HNC_XYZ, 'HCN ⇌ HNC');
+const DEFAULT_IRC_MECHANISM = parseMultiFrameXyzTrajectory(
+  SAMPLE_HCN_HNC_XYZ,
+  'HCN ⇌ HNC (Minh hoạ)'
+);
 
 export const App: React.FC = () => {
   const initial = readInitialUrlState();
@@ -115,6 +118,7 @@ export const App: React.FC = () => {
     return baseReaction;
   }, [isIrcMode, ircReaction, baseReaction, sn2Recipe]);
 
+  const baseLocalized = REACTION_TRANSLATIONS[baseReaction.id]?.[locale];
   const localized: ReactionLocaleText = isIrcMode
     ? {
         shortTitle: ircReaction.shortTitle,
@@ -126,12 +130,20 @@ export const App: React.FC = () => {
         summary: ircReaction.summary,
         keyInsight: ircReaction.keyInsight,
         stageNames: [
-          ircReaction.stages[0]?.shortName ?? (locale === 'vi' ? 'Frame 1' : 'Frame 1'),
+          ircReaction.stages[0]?.shortName ?? 'Frame 1',
           ircReaction.stages[1]?.shortName ?? (locale === 'vi' ? 'Đỉnh ΔE' : 'Peak ΔE'),
           ircReaction.stages[2]?.shortName ?? (locale === 'vi' ? 'Cuối' : 'End')
         ]
       }
-    : REACTION_TRANSLATIONS[baseReaction.id][locale];
+    : reaction.energy.blocked && baseLocalized
+      ? {
+          ...baseLocalized,
+          stageNames:
+            locale === 'vi'
+              ? ['Chất đầu', 'Cản trở vdW', 'Không phản ứng']
+              : ['Reactants', 'Steric clash', 'No reaction']
+        }
+      : baseLocalized;
 
   const tweenRafRef = useRef<number>(0);
 

@@ -114,6 +114,30 @@ export function dihedralDeg(a: Vec3, b: Vec3, c: Vec3, d: Vec3): number {
 }
 
 /**
+ * Exact Cahn-Ingold-Prelog (R/S) stereocenter handedness from 3D coordinates.
+ * Pass the 4 substituent positions in strictly decreasing CIP priority order (p1 > p2 > p3 > p4).
+ * Standard right-handed Cartesian basis:
+ * Looking down center -> p4 (p4 away from viewer), clockwise 1->2->3 = 'R', counterclockwise = 'S'.
+ */
+export function cipHandedness(
+  center: Vec3,
+  p1: Vec3,
+  p2: Vec3,
+  p3: Vec3,
+  p4: Vec3
+): 'R' | 'S' {
+  const v1 = subVec3(p1, center);
+  const v2 = subVec3(p2, center);
+  const v3 = subVec3(p3, center);
+  const v4 = subVec3(p4, center);
+  const a = subVec3(v1, v4);
+  const b = subVec3(v2, v4);
+  const c = subVec3(v3, v4);
+  const det = dotVec3(crossVec3(a, b), c);
+  return det < 0 ? 'R' : 'S';
+}
+
+/**
  * Generates 3 tetrahedral substituent positions around `centerPos` bonded to `parentPos`
  * at exact tetrahedral angle (109.5 deg, default bond length 1.09 Å).
  * Uses a continuous explicit reference vector (`refVec`) so local frames never flip mid-trajectory.

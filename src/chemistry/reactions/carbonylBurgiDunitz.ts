@@ -15,11 +15,13 @@ import {
 
 /**
  * Nucleophilic Addition to Carbonyl:
- * CH3- (MeLi / MeMgBr) + (S)-2-chloropropanal -> (2R,3S)-3-chlorobutan-2-olate (Felkin-Anh major diastereomer)
+ * CH3- (MeLi / MeMgBr) + (S)-2-chloropropanal -> (2S,3S)-3-chlorobutan-2-olate (syn Felkin-Anh major diastereomer)
  *
- * Adding a carbon nucleophile (CH3-) to an aldehyde creates a genuine NEW stereogenic center at C1
- * (bearing -O-, -H, -CH3, and -CH(Cl)CH3), demonstrating true Felkin-Anh 1,2-asymmetric induction
- * along the ~107° Bürgi-Dunitz trajectory!
+ * Verified stereochemistry & local coordination:
+ * - Existing Cα (C3) stays exact (S) with all 6 tetrahedral bond angles = 109.5° across t in [0, 1].
+ * - Cl stays strictly perpendicular (90.0° dihedral to C1=O) per Anh-Eisenstein polar model.
+ * - CH3- approaches along the ~107° Bürgi-Dunitz trajectory past the smallest substituent (H2),
+ *   forging a genuine new (2S) stereocenter -> (2S,3S) syn-Felkin-Anh alkoxide!
  */
 const TS_T = 0.5;
 
@@ -42,7 +44,7 @@ const h1Pos = (t: number): Vec3 => {
   return addVec3(c1, scaleVec3(dir, 1.09));
 };
 
-// Chiral C2 (Cα*) tilts downward (constant 1.52 Å)
+// Chiral C2 (Cα*, C3 in IUPAC numbering) tilts downward (constant 1.52 Å)
 const c2Pos = (t: number): Vec3 => {
   const s = smootherstep(0, 1, t);
   const c1 = c1Pos(t);
@@ -50,33 +52,36 @@ const c2Pos = (t: number): Vec3 => {
   return addVec3(c1, scaleVec3(dir, 1.52));
 };
 
-// Felkin-Anh / Anh-Eisenstein conformation on (S)-Cα*:
-// Electronegative Cl stays strictly perpendicular (90.0° dihedral to C1=O) with exact 109.5° C1-C2-Cl angle!
-const clPos = (t: number): Vec3 => {
+/**
+ * Exact tetrahedral frame on (3S)-Cα* anchored on the C2-C1-O1 plane normal:
+ * - Slot 0 (0°): Cl at -planeNorm (strictly 90.0° dihedral to C1=O!)
+ * - Slot 1 (-120°): Small H2 on the +x/+y side (C=O face that CH3- glides past!)
+ * - Slot 2 (+120°): Medium CH3 on the -x/+y side away from the attacking trajectory
+ * Guarantees exact 109.47° for all 6 angles at Cα* and exact (3S) chirality for all t.
+ */
+function cAlphaSubstituent(t: number, phiDeg: number, bondLen: number): Vec3 {
   const c1 = c1Pos(t);
   const o1 = o1Pos(t);
   const c2 = c2Pos(t);
   const axisBack = normVec3(subVec3(c2, c1)); // C1 -> C2
   const planeNorm = normVec3(crossVec3(subVec3(c1, c2), subVec3(o1, c1))); // +y normal to C2-C1-O1
-  // Exact 109.5° from C2->C1 (cos 70.5° = 0.3338 along axisBack, sin 70.5° = 0.9426 along -planeNorm)
-  const dir = normVec3(addVec3(scaleVec3(axisBack, 0.3338), scaleVec3(planeNorm, -0.9426)));
-  return addVec3(c2, scaleVec3(dir, 1.78));
-};
+  const e1 = scaleVec3(planeNorm, -1); // -y (perpendicular to C=O)
+  const e2 = normVec3(crossVec3(axisBack, e1)); // points away from C=O (-x/+z)
 
-// Small H2 sits on the +x/+y face (nucleophile glides past H2!)
-const h2Pos = (t: number): Vec3 => {
-  const c2 = c2Pos(t);
-  return addVec3(c2, scaleVec3(normVec3([0.58, 0.58, -0.57]), 1.09));
-};
+  const cosBack = 1 / 3; // cos(70.5288°) -> 109.47° from C2->C1
+  const sinBack = Math.sqrt(8 / 9);
+  const phi = (phiDeg * Math.PI) / 180;
+  const radial = addVec3(scaleVec3(e1, Math.cos(phi)), scaleVec3(e2, Math.sin(phi)));
+  const dir = normVec3(addVec3(scaleVec3(axisBack, cosBack), scaleVec3(radial, sinBack)));
+  return addVec3(c2, scaleVec3(dir, bondLen));
+}
 
-// Medium CH3 points away toward -x/+y (verified exact (S) handedness at Cα*)
-const mePos = (t: number): Vec3 => {
-  const c2 = c2Pos(t);
-  return addVec3(c2, scaleVec3(normVec3([-0.72, 0.51, -0.46]), 1.53));
-};
+const clPos = (t: number): Vec3 => cAlphaSubstituent(t, 0, 1.78);
+const h2Pos = (t: number): Vec3 => cAlphaSubstituent(t, -120, 1.09);
+const mePos = (t: number): Vec3 => cAlphaSubstituent(t, 120, 1.53);
 
 // Attacking methyl nucleophile (CH3-) tracks exact Bürgi-Dunitz angle relative to LIVE C1=O vector:
-// 107.0° at approach -> 108.2° at TS -> 109.5° in tetrahedral alkoxide product!
+// 107.0° at approach -> 108.2° at TS -> 109.5° in tetrahedral (2S,3S) alkoxide product!
 const cNuPos = (t: number): Vec3 => {
   const s = smootherstep(0, 1, t);
   const c1 = c1Pos(t);
@@ -103,12 +108,12 @@ export const carbonylBurgiDunitz: ReactionMechanism = {
   code: 'AdN',
   shortTitle: 'Bürgi–Dunitz 107°',
   vietnameseTitle: 'Cộng nucleophile vào Carbonyl theo góc 107° và Felkin–Anh',
-  equation: 'CH₃⁻ + (S)-2-chloropropanal → (2R,3S)-3-chlorobutan-2-olate',
+  equation: 'CH₃⁻ + (S)-2-chloropropanal → (2S,3S)-3-chlorobutan-2-olate',
   category: 'Hoá học Carbonyl',
   summary:
-    'Tác nhân nucleophile CH₃⁻ tiếp cận theo quỹ đạo Bürgi–Dunitz ~107° vào π*(C=O), chọn mặt lướt qua nhóm H nhỏ đối diện Cl (mô hình Felkin–Anh) để tạo tâm bất đối mới có chọn lọc lập thể cao.',
+    'Tác nhân nucleophile CH₃⁻ tiếp cận theo quỹ đạo Bürgi–Dunitz ~107° vào π*(C=O), chọn mặt lướt qua nhóm H nhỏ đối diện Cl (mô hình Felkin–Anh) để tạo đồng phân syn (2S,3S) với chọn lọc lập thể cao.',
   keyInsight:
-    'Góc 107° tối đa hoá xen phủ với thùy π* lớn trên C1 và tránh lực đẩy tĩnh điện của oxy. Khác với cộng H⁻ (không tạo tâm bất đối mới trên aldehyde), cộng CH₃⁻ tạo trực tiếp đồng phân không đối quang (diastereomer) chính Felkin–Anh.',
+    'Góc 107° tối đa hoá xen phủ với thùy π* lớn trên C1 và tránh lực đẩy tĩnh điện của oxy. Khi CH₃⁻ tấn công mặt đối diện Cl trên (S)-2-chloropropanal, tâm mới có cấu hình (2S) — tạo đồng phân không đối quang chính (2S,3S) (syn-Felkin–Anh).',
   cameraPosition: [3.8, 2.7, 8.2],
   cameraTarget: [-0.2, 0.45, -0.3],
   atoms: [
@@ -133,9 +138,9 @@ export const carbonylBurgiDunitz: ReactionMechanism = {
     { id: 'cl', element: 'Cl', label: 'Cl (⊥ C=O)', role: 'spectator', pos: clPos },
     { id: 'h2', element: 'H', label: 'H (nhỏ)', role: 'hydrogen', pos: h2Pos },
     { id: 'me', element: 'C', label: 'CH₃', role: 'spectator', pos: mePos },
-    { id: 'me_h1', element: 'H', pos: (t) => methylHydrogens(c2Pos(t), mePos(t), 10, [0, 1, 0])[0] },
-    { id: 'me_h2', element: 'H', pos: (t) => methylHydrogens(c2Pos(t), mePos(t), 10, [0, 1, 0])[1] },
-    { id: 'me_h3', element: 'H', pos: (t) => methylHydrogens(c2Pos(t), mePos(t), 10, [0, 1, 0])[2] },
+    { id: 'me_h1', element: 'H', pos: (t) => methylHydrogens(c2Pos(t), mePos(t), 10, subVec3(c1Pos(t), c2Pos(t)))[0] },
+    { id: 'me_h2', element: 'H', pos: (t) => methylHydrogens(c2Pos(t), mePos(t), 10, subVec3(c1Pos(t), c2Pos(t)))[1] },
+    { id: 'me_h3', element: 'H', pos: (t) => methylHydrogens(c2Pos(t), mePos(t), 10, subVec3(c1Pos(t), c2Pos(t)))[2] },
     {
       id: 'c_nu',
       element: 'C',
@@ -283,7 +288,7 @@ export const carbonylBurgiDunitz: ReactionMechanism = {
       shortLabel: '∠Cl–C–C–O',
       kind: 'dihedral',
       atomIds: ['cl', 'c2', 'c1', 'o1'],
-      highlightNote: 'Gần 90° (cấu dạng Anh–Eisenstein bền nhất)',
+      highlightNote: 'Cố định 90.0° (cấu dạng Anh–Eisenstein bền nhất)',
       unit: '°'
     }
   ],
@@ -308,12 +313,12 @@ export const carbonylBurgiDunitz: ReactionMechanism = {
     },
     {
       t: 1,
-      name: 'Trung gian Alkoxide (2R,3S)',
+      name: 'Trung gian Alkoxide (2S,3S)',
       shortName: 'Alkoxide',
       hybridization: 'C1 hoàn toàn tứ diện sp³ (109.5°)',
-      stereochemistry: 'Tâm bất đối mới (2R) → diastereomer chính (2R,3S)-3-chlorobutan-2-olate',
+      stereochemistry: 'Tâm bất đối mới (2S) → diastereomer chính syn (2S,3S)-3-chlorobutan-2-olate',
       explanation:
-        'C1 mang 4 nhóm khác nhau (–O⁻, –H, –CH₃, –CH(Cl)CH₃), tạo thành tâm bất đối mới có chọn lọc lập thể cao (cảm ứng bất đối 1,2); sau khi proton hoá thu được syn-chlorohydrin.'
+        'C1 mang 4 nhóm khác nhau (–O⁻, –H, –CH₃, –CH(Cl)CH₃), tạo thành tâm bất đối mới (2S) có chọn lọc lập thể cao (cảm ứng bất đối 1,2); sau khi proton hoá thu được syn-chlorohydrin (2S,3S).'
     }
   ],
   energy: {
@@ -324,7 +329,7 @@ export const carbonylBurgiDunitz: ReactionMechanism = {
     qualitative: true,
     reactantLabel: 'CH₃⁻ + (S)-2-Cl-propanal',
     tsLabel: '[TS Bürgi–Dunitz]‡',
-    productLabel: '(2R,3S)-Alkoxide'
+    productLabel: '(2S,3S)-Alkoxide'
   },
   provenance: {
     origin: 'illustrated',

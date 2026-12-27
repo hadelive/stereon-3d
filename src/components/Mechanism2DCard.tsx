@@ -218,7 +218,7 @@ export const Mechanism2DCard: React.FC<Mechanism2DCardProps> = ({
                 <text x="234" y="24" className="mech2d-atom mech2d-accent">CH₃</text>
                 <line x1="254" y1="64" x2="288" y2="74" className="mech2d-bond" />
                 <text x="292" y="80" className="mech2d-atom">O⁻</text>
-                <text x="196" y="96" className="mech2d-sub">(2R,3S) Felkin–Anh</text>
+                <text x="196" y="96" className="mech2d-sub">(2S,3S) Felkin–Anh</text>
               </g>
             </g>
           )}

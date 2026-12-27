@@ -60,11 +60,18 @@ export function parseEnergyFromComment(line: string): ParsedEnergyToken | undefi
     if (Number.isFinite(val)) return { value: val, unit: unit === 'unknown' ? 'hartree' : unit };
   }
 
-  // Bare number with optional unit (e.g. "-93.4285" or "42.5 kJ/mol")
-  const bare = trimmed.match(/^([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)(?:\s*(?:kJ\/mol|kJ|kcal\/mol|kcal|eV|Eh|Hartree|au))?$/i);
-  if (bare) {
-    const val = Number(bare[1]);
-    if (Number.isFinite(val)) return { value: val, unit };
+  // Bare number with explicit unit (e.g. "0 kJ/mol", "1 eV", "-93.4285 Eh")
+  const bareWithUnit = trimmed.match(/^([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)\s*(kJ\/mol|kJ|kcal\/mol|kcal|eV|Eh|Hartree|au|a\.u\.)$/i);
+  if (bareWithUnit) {
+    const val = Number(bareWithUnit[1]);
+    if (Number.isFinite(val)) return { value: val, unit: detectUnit(bareWithUnit[2]) };
+  }
+
+  // Bare decimal float ONLY (e.g. "-93.4285") — never mistake bare integer frame indices ("0", "1", "2") for energies!
+  const bareFloat = trimmed.match(/^([-+]?\d+\.\d+(?:[eE][-+]?\d+)?)$/);
+  if (bareFloat) {
+    const val = Number(bareFloat[1]);
+    if (Number.isFinite(val)) return { value: val, unit: 'unknown' };
   }
 
   return undefined;
@@ -192,38 +199,42 @@ export function parseMultiFrameXyzTrajectory(
     return lerpVec3(frames[lo].coords[atomIdx], frames[hi].coords[atomIdx], frac);
   };
 
-  // Strict energy handling: NEVER fabricate synthetic bell curves when energies are missing
-  const hasCompleteEnergies = frames.every((fr) => fr.energy !== undefined);
+  // Strict per-frame energy handling: NEVER fabricate synthetic bell curves or mis-scale mixed units
+  const allHaveTokens = frames.every((fr) => fr.energy !== undefined);
+  const hasExplicitUnits = frames.some((fr) => fr.energy && fr.energy.unit !== 'unknown');
+  const hasUnknownUnits = frames.some((fr) => fr.energy && fr.energy.unit === 'unknown');
+  // Reject mixed explicit + unknown units rather than silently guessing
+  const hasCompleteEnergies = allHaveTokens && !(hasExplicitUnits && hasUnknownUnits);
+
   let relEnergies: number[] = [];
   let peakIdx = Math.floor(frames.length / 2);
   let hasInteriorPeak = false;
   let ea = 0;
   let deltaE = 0;
 
-  if (hasCompleteEnergies) {
-    const rawVals = frames.map((fr) => fr.energy!.value);
-    const explicitUnit = frames.find((fr) => fr.energy!.unit !== 'unknown')?.energy!.unit ?? 'unknown';
-    const e0 = rawVals[0];
-    const rawDiffs = rawVals.map((v) => v - e0);
+  const unitFactor = (u: ParsedEnergyToken['unit']): number => {
+    if (u === 'hartree') return 2625.5;
+    if (u === 'kcal') return 4.184;
+    if (u === 'ev') return 96.485;
+    return 1;
+  };
 
-    let scale = 1;
-    if (explicitUnit === 'hartree') {
-      scale = 2625.5;
-    } else if (explicitUnit === 'kcal') {
-      scale = 4.184;
-    } else if (explicitUnit === 'ev') {
-      scale = 96.485;
-    } else if (explicitUnit === 'kj') {
-      scale = 1;
+  if (hasCompleteEnergies) {
+    let kjVals: number[];
+    if (hasExplicitUnits) {
+      // Convert EACH frame using its own declared unit (handles e.g. "0 kJ/mol, 1 eV, 0 kJ/mol" accurately!)
+      kjVals = frames.map((fr) => fr.energy!.value * unitFactor(fr.energy!.unit));
     } else {
-      // Unlabeled: only treat as Hartrees when absolute electronic energies are negative (< -1.0)
-      // typical of quantum chemistry total energies (e.g. -93.4285, -7.40), NOT small relative kJ/mol like 0, 1, 0!
+      const rawVals = frames.map((fr) => fr.energy!.value);
+      const rawDiffs = rawVals.map((v) => v - rawVals[0]);
       const allNegativeQuantum = rawVals.every((v) => v < -1.0);
       const maxAbsDiff = Math.max(...rawDiffs.map(Math.abs));
-      scale = allNegativeQuantum && maxAbsDiff < 2.0 ? 2625.5 : 1;
+      const scale = allNegativeQuantum && maxAbsDiff < 2.0 ? 2625.5 : 1;
+      kjVals = rawVals.map((v) => v * scale);
     }
 
-    relEnergies = rawDiffs.map((d) => d * scale);
+    const e0 = kjVals[0];
+    relEnergies = kjVals.map((v) => v - e0);
 
     peakIdx = 0;
     for (let idx = 1; idx < relEnergies.length; idx++) {
@@ -235,7 +246,7 @@ export function parseMultiFrameXyzTrajectory(
       relEnergies[peakIdx] > relEnergies[0] + 1e-3 &&
       relEnergies[peakIdx] > relEnergies[relEnergies.length - 1] + 1e-3;
 
-    ea = Math.round(relEnergies[peakIdx] * 10) / 10;
+    ea = hasInteriorPeak ? Math.round(relEnergies[peakIdx] * 10) / 10 : 0;
     deltaE = Math.round(relEnergies[relEnergies.length - 1] * 10) / 10;
   }
 
@@ -380,12 +391,13 @@ export function parseMultiFrameXyzTrajectory(
         t: tsT,
         name: hasInteriorPeak ? 'Đỉnh năng lượng ứng viên' : 'Khung giữa quỹ đạo',
         shortName: hasInteriorPeak ? 'Đỉnh ΔE' : 'Giữa',
-        hybridization: hasCompleteEnergies
-          ? `Frame ${peakIdx + 1} / ${frames.length} · ΔE‡ = ${ea >= 0 ? `+${ea}` : ea} kJ/mol`
-          : `Frame ${Math.floor(frames.length / 2) + 1} / ${frames.length}`,
+        hybridization:
+          hasCompleteEnergies && hasInteriorPeak
+            ? `Frame ${peakIdx + 1} / ${frames.length} · ΔE max = ${ea >= 0 ? `+${ea}` : ea} kJ/mol`
+            : `Frame ${Math.floor(frames.length / 2) + 1} / ${frames.length}`,
         stereochemistry: hasInteriorPeak
           ? 'Cực đại năng lượng dọc theo chuỗi khung .xyz (cần tần số ảo để xác nhận TS)'
-          : 'Khung trung gian của chuỗi tọa độ .xyz',
+          : 'Khung trung gian của chuỗi tọa độ .xyz (không có cực đại nội tại)',
         explanation: hasInteriorPeak
           ? 'Khung có năng lượng cao nhất dọc theo quỹ đạo đã nạp.'
           : 'Tệp .xyz không có cực đại năng lượng nội tại rõ rệt (hoặc không kèm dữ liệu năng lượng).'

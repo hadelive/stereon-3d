@@ -18,6 +18,7 @@ interface CrystalDef {
   formula: Record<Locale, string>;
   cn: Record<Locale, string>;
   zCount: string;
+  nearestNeighborExpr: string;
   sharingBreakdown: Record<Locale, Array<{ label: string; calc: string; total: string }>>;
   note: Record<Locale, string>;
   buildUnitCell: () => { atoms: CrystalAtom[]; bonds: Array<[number, number]> };
@@ -129,6 +130,7 @@ const CRYSTALS: CrystalDef[] = [
     formula: { vi: 'NaCl', en: 'NaCl' },
     cn: { vi: '6 : 6', en: '6 : 6' },
     zCount: '4 NaCl',
+    nearestNeighborExpr: 'a / 2',
     sharingBreakdown: {
       vi: [
         { label: 'Cl⁻ ở 8 đỉnh + 6 tâm mặt', calc: '8×1/8 + 6×1/2', total: '4 Cl⁻' },
@@ -150,6 +152,7 @@ const CRYSTALS: CrystalDef[] = [
     formula: { vi: 'CsCl', en: 'CsCl' },
     cn: { vi: '8 : 8', en: '8 : 8' },
     zCount: '1 CsCl',
+    nearestNeighborExpr: '√3a / 2',
     sharingBreakdown: {
       vi: [
         { label: 'Cl⁻ ở 8 đỉnh hình lập phương', calc: '8 × 1/8', total: '1 Cl⁻' },
@@ -171,6 +174,7 @@ const CRYSTALS: CrystalDef[] = [
     formula: { vi: 'C (Kim cương)', en: 'C (Diamond)' },
     cn: { vi: '4 (tứ diện sp³)', en: '4 (sp³ tetrahedral)' },
     zCount: '8 C',
+    nearestNeighborExpr: '√3a / 4',
     sharingBreakdown: {
       vi: [
         { label: 'C khung FCC (8 đỉnh + 6 mặt)', calc: '8×1/8 + 6×1/2', total: '4 C' },
@@ -192,6 +196,7 @@ const CRYSTALS: CrystalDef[] = [
     formula: { vi: 'Cu (FCC)', en: 'Cu (FCC)' },
     cn: { vi: '12 (ABCABC)', en: '12 (ABCABC)' },
     zCount: '4 Cu',
+    nearestNeighborExpr: 'a / √2',
     sharingBreakdown: {
       vi: [
         { label: '8 nguyên tử ở đỉnh', calc: '8 × 1/8', total: '1 Cu' },
@@ -253,6 +258,7 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const groupRef = useRef<THREE.Group | null>(null);
+  const floorGroupRef = useRef<THREE.Group | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const sharedGeoRef = useRef<{
@@ -308,17 +314,20 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
     rim.position.set(-3, 5, -9);
     scene.add(rim);
 
+    const floorGroup = new THREE.Group();
+    floorGroup.position.y = -3.2;
     const floorGeo = new THREE.PlaneGeometry(26, 26);
     const floorMat = new THREE.ShadowMaterial({ opacity: 0.14, color: 0x24201b });
     const floor = new THREE.Mesh(floorGeo, floorMat);
     floor.rotation.x = -Math.PI / 2;
-    floor.position.y = -3.2;
     floor.receiveShadow = true;
-    scene.add(floor);
+    floorGroup.add(floor);
 
     const floorGrid = createCrystalFloorGrid(6);
-    floorGrid.position.y = -3.195;
-    scene.add(floorGrid);
+    floorGrid.position.y = 0.005;
+    floorGroup.add(floorGrid);
+    scene.add(floorGroup);
+    floorGroupRef.current = floorGroup;
 
     const grp = new THREE.Group();
     scene.add(grp);
@@ -464,8 +473,10 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
     }
 
     const matCache = new Map<number, THREE.MeshPhysicalMaterial>();
+    let minAtomY = -2.2;
     for (const item of seen.values()) {
       if (item.yFrac > slice + 0.01) continue;
+      minAtomY = Math.min(minAtomY, item.pos.y - item.radius);
       let mat = matCache.get(item.color);
       if (!mat) {
         mat = new THREE.MeshPhysicalMaterial({
@@ -480,6 +491,11 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
       m.scale.setScalar(item.radius);
       m.castShadow = true;
       grp.add(m);
+    }
+
+    // Keep shadow floor safely beneath the lowest exploded supercell atom!
+    if (floorGroupRef.current) {
+      floorGroupRef.current.position.y = Math.min(-2.8, minAtomY - 0.85);
     }
 
     // Render internal bonds in BOTH single unit cell AND 2x2x2 supercell (crucial for Diamond covalent network!)
@@ -662,6 +678,12 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
               <div className="telemetry-row" role="row">
                 <span className="telemetry-label">{strings.coordinationNumber}</span>
                 <span className="telemetry-val">{crystal.cn[locale]}</span>
+              </div>
+              <div className="telemetry-row" role="row">
+                <span className="telemetry-label">
+                  {locale === 'vi' ? 'Khoảng cách lân cận gần nhất' : 'Nearest-neighbor distance'}
+                </span>
+                <span className="mono-figure">{crystal.nearestNeighborExpr}</span>
               </div>
               <div className="telemetry-row" role="row">
                 <span className="telemetry-label">{strings.formulaUnits}</span>

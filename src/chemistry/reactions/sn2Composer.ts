@@ -193,9 +193,9 @@ export function buildSn2Mechanism(recipe: Sn2Recipe): ReactionMechanism {
         bonds.push({ id: `b_${hid}`, from: armId, to: hid, order: () => 1 });
       }
     } else {
-      // Exact tetrahedral ethyl (109.5° at CH2, d(C-C)=1.53 Å, d(C-H)=1.09 Å), zero discontinuities
+      // Exact tetrahedral ethyl (109.5° at CH2, d(C-C)=1.53 Å, d(C-H)=1.09 Å) oriented outward in yz (zero clash!)
       const c2Pos = (t: number): Vec3 =>
-        tetrahedralTriad(cPos(t), c1Pos(t), 60, 1.53, [1, 0, 0], 109.5)[0];
+        tetrahedralTriad(cPos(t), c1Pos(t), 0, 1.53, [1, 0, 0], 109.5)[0];
       const c2Id = `${armId}_c2`;
       atoms.push({ id: c2Id, element: 'C', label: 'CH₃', role: 'spectator', pos: c2Pos });
       bonds.push({ id: `b_${c2Id}`, from: armId, to: c2Id, order: () => 1 });
@@ -204,7 +204,7 @@ export function buildSn2Mechanism(recipe: Sn2Recipe): ReactionMechanism {
         atoms.push({
           id: hid,
           element: 'H',
-          pos: (t) => tetrahedralTriad(cPos(t), c1Pos(t), 60, 1.09, [1, 0, 0], 109.5)[k + 1]
+          pos: (t) => tetrahedralTriad(cPos(t), c1Pos(t), 0, 1.09, [1, 0, 0], 109.5)[k + 1]
         });
         bonds.push({ id: `b_${hid}`, from: armId, to: hid, order: () => 1 });
       }

@@ -2,8 +2,12 @@ import { ReactionMechanism, Vec3 } from '../types';
 import {
   addVec3,
   bezier3,
+  lerpVec3,
   methylHydrogens,
+  normVec3,
   reactionEnergyCurve,
+  scaleVec3,
+  smootherstep,
   smoothstep
 } from '../math';
 
@@ -26,23 +30,28 @@ const cEn2Pos = (t: number): Vec3 => bezier3([-0.72, -0.40, 1.48], [-0.40, -0.36
 const cAldPos = (t: number): Vec3 => bezier3([1.72, 0.42, 0.82], [1.34, 0.36, 0.76], [1.14, 0.30, 0.72], t, TS_T);
 const oAldPos = (t: number): Vec3 => bezier3([1.48, -0.02, -0.30], [1.38, -0.04, -0.54], [1.32, -0.06, -0.64], t, TS_T);
 
-const hEn1Pos = (t: number): Vec3 => addVec3(cEn1Pos(t), [-0.94, 0.54, 0.14]);
+function anchoredDir(parent: (t: number) => Vec3, d0: Vec3, d1: Vec3, len: number): (t: number) => Vec3 {
+  const u0 = normVec3(d0);
+  const u1 = normVec3(d1);
+  return (t: number) => {
+    const s = smootherstep(0, 1, t);
+    return addVec3(parent(t), scaleVec3(normVec3(lerpVec3(u0, u1, s)), len));
+  };
+}
 
-// (Z)-enolate methyl on C4: cis to O_en -> AXIAL-DOWN (-y)
-const meEnPos = (t: number): Vec3 =>
-  bezier3([-0.78, -1.58, 1.04], [-0.46, -1.78, 1.12], [-0.22, -1.86, 1.16], t, TS_T);
+const hEn1Pos = anchoredDir(cEn1Pos, [-0.86, 0.49, 0.13], [-0.86, 0.49, 0.13], 1.09);
 
-// (Z)-enolate H on C4: EQUATORIAL-OUT (+z)
-const hEn2Pos = (t: number): Vec3 =>
-  bezier3([-0.34, -0.22, 2.50], [-0.24, -0.18, 2.38], [-0.10, -0.08, 2.30], t, TS_T);
+// (Z)-enolate methyl on C4: exact 1.52 Å C-C bond length across all t, bends into AXIAL-DOWN (-y)
+const meEnPos = anchoredDir(cEn2Pos, [-0.08, -0.94, -0.34], [-0.06, -0.99, -0.06], 1.52);
 
-// Aldehyde methyl on C5: EQUATORIAL-OUT (+x, slightly down-front) — avoids 1,3-diaxial clash!
-const meAldPos = (t: number): Vec3 =>
-  bezier3([2.92, -0.08, 1.54], [2.56, -0.12, 1.48], [2.36, -0.18, 1.44], t, TS_T);
+// (Z)-enolate H on C4: exact 1.09 Å, EQUATORIAL-OUT (+z)
+const hEn2Pos = anchoredDir(cEn2Pos, [0.35, 0.18, 0.92], [0.05, 0.24, 0.97], 1.09);
 
-// Aldehyde H on C5: AXIAL-UP (+y)
-const hAldPos = (t: number): Vec3 =>
-  bezier3([1.46, 1.44, 1.08], [1.26, 1.42, 0.92], [1.10, 1.38, 0.82], t, TS_T);
+// Aldehyde methyl on C5: exact 1.52 Å, EQUATORIAL-OUT (+x, avoids 1,3-diaxial clash!)
+const meAldPos = anchoredDir(cAldPos, [0.80, -0.34, 0.49], [0.80, -0.32, 0.50], 1.52);
+
+// Aldehyde H on C5: exact 1.09 Å, AXIAL-UP (+y)
+const hAldPos = anchoredDir(cAldPos, [-0.24, 0.94, 0.24], [-0.04, 0.99, 0.10], 1.09);
 
 export const aldolZimmermanTraxler: ReactionMechanism = {
   id: 'aldol-zimmerman-traxler',

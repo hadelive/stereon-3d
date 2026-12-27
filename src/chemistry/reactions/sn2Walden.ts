@@ -44,15 +44,15 @@ const etC1Pos = (t: number): Vec3 => {
   return [c[0] + umbrellaX(t, len), c[1] - 0.5 * r, c[2] - 0.866 * r];
 };
 
-// Exact tetrahedral C*-CH2-CH3 (109.5°, 1.53 Å) using continuous [1,0,0] reference frame
+// Exact tetrahedral C*-CH2-CH3 (109.5°, 1.53 Å) oriented outward in yz (phaseDeg=0) to avoid nucleophile steric clash
 const etC2Pos = (t: number): Vec3 =>
-  tetrahedralTriad(cStarPos(t), etC1Pos(t), 60, 1.53, [1, 0, 0], 109.5)[0];
+  tetrahedralTriad(cStarPos(t), etC1Pos(t), 0, 1.53, [1, 0, 0], 109.5)[0];
 
 const etH1Pos = (t: number): Vec3 =>
-  tetrahedralTriad(cStarPos(t), etC1Pos(t), 60, 1.09, [1, 0, 0], 109.5)[1];
+  tetrahedralTriad(cStarPos(t), etC1Pos(t), 0, 1.09, [1, 0, 0], 109.5)[1];
 
 const etH2Pos = (t: number): Vec3 =>
-  tetrahedralTriad(cStarPos(t), etC1Pos(t), 60, 1.09, [1, 0, 0], 109.5)[2];
+  tetrahedralTriad(cStarPos(t), etC1Pos(t), 0, 1.09, [1, 0, 0], 109.5)[2];
 
 const et2H = (t: number): [Vec3, Vec3, Vec3] =>
   methylHydrogens(etC1Pos(t), etC2Pos(t), 60, subVec3(cStarPos(t), etC1Pos(t)));
