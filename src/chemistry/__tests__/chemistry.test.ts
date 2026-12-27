@@ -129,6 +129,10 @@ describe('Core reaction numerical invariants', () => {
             }
             expect(minNuT).toBeCloseTo(0.5, 3);
             expect(distance3(getPos(rxn, 'nu_atom', 0), getPos(rxn, 'nu_atom', 1))).toBeCloseTo(0, 6);
+            expect(Number.isFinite(rxn.energy.curve(0))).toBe(true);
+            expect(Number.isFinite(rxn.energy.curve(0.5))).toBe(true);
+            expect(Number.isFinite(rxn.energy.curve(1))).toBe(true);
+            expect(Number.isFinite(rxn.energy.curve(1.0001))).toBe(true);
           }
 
           if (substrate === 'secbutyl') {

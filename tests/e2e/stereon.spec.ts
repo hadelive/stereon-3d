@@ -184,13 +184,14 @@ test.describe('Stereon 3D v1.0 Production E2E Suite', () => {
     page,
     context
   }) => {
-    const errors = trackRuntimeErrors(page);
-    // Seed a stale Stereon cache AND an unrelated origin cache before SW activates
-    await page.goto('/?mode=reactions&lang=vi');
+    // Seed a stale Stereon cache AND an unrelated origin cache on the origin BEFORE SW installs/activates
+    await page.goto('/favicon.svg');
     await page.evaluate(async () => {
       await caches.open('stereon-3d-shell-stale');
       await caches.open('unrelated-origin-cache');
     });
+    const errors = trackRuntimeErrors(page);
+    await page.goto('/?mode=reactions&lang=vi');
 
     // Wait for SW registration, active controller, and verified current-release cache
     await page.waitForFunction(async () => {
@@ -199,8 +200,21 @@ test.describe('Stereon 3D v1.0 Production E2E Suite', () => {
       if (!reg.active || !navigator.serviceWorker.controller) return false;
       return (window as unknown as { __STEREON_OFFLINE_READY__?: boolean }).__STEREON_OFFLINE_READY__ === true;
     });
-    const cacheKeys = await page.evaluate(() => caches.keys());
-    expect(cacheKeys).toContain('unrelated-origin-cache');
+    const cacheInfo = await page.evaluate(async () => {
+      const keys = await caches.keys();
+      const ctrl = navigator.serviceWorker.controller;
+      const ctrlCache = await new Promise<string | null>((resolve) => {
+        if (!ctrl) return resolve(null);
+        const ch = new MessageChannel();
+        ch.port1.onmessage = (ev) => resolve((ev.data as { cacheName?: string })?.cacheName ?? null);
+        ctrl.postMessage({ type: 'STEREON_SW_INFO' }, [ch.port2]);
+      });
+      return { keys, ctrlCache };
+    });
+    expect(cacheInfo.ctrlCache).toMatch(/^stereon-3d-shell-/);
+    expect(cacheInfo.keys).toContain(cacheInfo.ctrlCache);
+    expect(cacheInfo.keys).toContain('unrelated-origin-cache');
+    expect(cacheInfo.keys).not.toContain('stereon-3d-shell-stale');
 
     // Disconnect network completely and reload
     await context.setOffline(true);
@@ -264,26 +278,19 @@ test.describe('Stereon 3D v1.0 Production E2E Suite', () => {
         const gls = (window as unknown as { __STEREON_GLS__?: WebGLRenderingContext[] }).__STEREON_GLS__ ?? [];
         const gl = gls[gls.length - 1];
         const ext = gl?.getExtension('WEBGL_lose_context');
-        if (ext) {
-          (window as unknown as { __ACTIVE_LOSE_EXT__?: WEBGL_lose_context }).__ACTIVE_LOSE_EXT__ = ext;
-          ext.loseContext();
-          return true;
-        }
-        const canvas = document.querySelector('.viewport-canvas-wrap canvas');
-        canvas?.dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
-        return false;
+        if (!ext) return false;
+        (window as unknown as { __ACTIVE_LOSE_EXT__?: WEBGL_lose_context }).__ACTIVE_LOSE_EXT__ = ext;
+        ext.loseContext();
+        return true;
       });
+      expect(usedRealExt).toBe(true);
       await expect(page.locator('.webgl-recovery-banner')).toBeVisible();
 
-      await page.evaluate((realExt) => {
+      await page.evaluate(() => {
         const ext = (window as unknown as { __ACTIVE_LOSE_EXT__?: WEBGL_lose_context }).__ACTIVE_LOSE_EXT__;
-        if (realExt && ext) {
-          ext.restoreContext();
-        } else {
-          const canvas = document.querySelector('.viewport-canvas-wrap canvas');
-          canvas?.dispatchEvent(new Event('webglcontextrestored'));
-        }
-      }, usedRealExt);
+        if (!ext) throw new Error('WEBGL_lose_context extension missing');
+        ext.restoreContext();
+      });
       await expect(page.locator('.webgl-recovery-banner')).toHaveCount(0);
       await expect(page.locator(item.checkSel)).toContainText(item.expected);
     }

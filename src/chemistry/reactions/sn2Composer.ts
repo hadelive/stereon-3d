@@ -294,7 +294,7 @@ export function buildSn2Mechanism(recipe: Sn2Recipe): ReactionMechanism {
 
   const blockedEnergyCurve = (t: number) => {
     const s = smootherstep(0, 1, t);
-    return relEa * Math.pow(Math.sin(s * Math.PI), 1.4);
+    return relEa * Math.pow(Math.max(0, Math.sin(s * Math.PI)), 1.4);
   };
 
   return {

@@ -113,8 +113,9 @@ export const EnergyDiagram: React.FC<EnergyDiagramProps> = ({
     );
   }
 
-  const curE = reaction.energy.curve(t);
-  const curX = toX(t);
+  const rawCurE = reaction.energy.curve(t);
+  const curE = Number.isFinite(rawCurE) ? rawCurE : 0;
+  const curX = toX(clamp(t, 0, 1));
   const curY = toY(curE);
   const zeroY = toY(0);
   const prodY = toY(reaction.energy.deltaH);

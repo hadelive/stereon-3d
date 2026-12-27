@@ -57,6 +57,12 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'STEREON_SW_INFO' && event.ports && event.ports[0]) {
+    event.ports[0].postMessage({ version: ${JSON.stringify(version)}, cacheName: CACHE_NAME });
+  }
+});
+
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
