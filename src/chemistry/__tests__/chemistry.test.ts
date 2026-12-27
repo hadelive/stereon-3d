@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { REACTIONS } from '../index';
 import {
   buildSn2Mechanism,
@@ -23,11 +23,20 @@ import { e2Antiperiplanar } from '../reactions/e2Antiperiplanar';
 import { parseMultiFrameXyzTrajectory, SAMPLE_HCN_HNC_XYZ } from '../ircTrajectory';
 import {
   BUILTIN_ETHANOL,
+  detectMultiFrameXyz,
+  fetchMoleculeFromPubChem,
   getElementStyle,
+  LookupError,
   looksLikeSmiles,
   parseSdfV2000,
   parseXyz
 } from '../parsers';
+import { ELEMENT_STYLES, isValidElementSymbol, normalizeElementSymbol } from '../elements';
+import { buildDiamondGraph, extractAdamantaneCage } from '../diamond';
+import { BUNDLED_MOLECULES, findBundledMolecule } from '../bundledMolecules';
+import { buildCacheKey } from '../moleculeCache';
+import { parseLessonStateFromSearch, serializeLessonStateToSearch } from '../../lessonState';
+import { ENGLISH_REACTION_DETAILS } from '../../i18n/reactionDetails';
 import { angleBetweenVec3, isValidVseprConfig, solveVsepr } from '../vsepr';
 import { angleDeg, cipHandedness, dihedralDeg, distance3 } from '../math';
 import { ReactionMechanism, Vec3 } from '../types';
@@ -342,15 +351,31 @@ describe('IRC multi-frame XYZ & Molecule Explorer parser integrity', () => {
     expect(rxnMono.stages[1].hybridization).not.toContain('ΔE');
 
     const orcaXyz = [
-      '2', 'Coordinates from ORCA-job E -7.400000', 'Pt 0 0 0', 'Fe 2.1 0 0',
-      '2', 'Coordinates from ORCA-job E -7.390000', 'Pt 0 0 0', 'Fe 2.4 0 0',
-      '2', 'Coordinates from ORCA-job E -7.410000', 'Pt 0 0 0', 'Fe 2.9 0 0'
+      '2', 'Coordinates from ORCA-job E -7.400000 Eh', 'Pt 0 0 0', 'Fe 2.1 0 0',
+      '2', 'Coordinates from ORCA-job E -7.390000 Eh', 'Pt 0 0 0', 'Fe 2.4 0 0',
+      '2', 'Coordinates from ORCA-job E -7.410000 Eh', 'Pt 0 0 0', 'Fe 2.9 0 0'
     ].join('\n');
     const rxn = parseMultiFrameXyzTrajectory(orcaXyz, 'ORCA');
+    expect(rxn.energy.hasData).toBe(true);
     expect(rxn.energy.ea).toBeCloseTo(26.3, 0);
     expect(rxn.energy.deltaH).toBeCloseTo(-26.3, 0);
     expect(rxn.atoms[0].element).toBe('Pt');
     expect(rxn.atoms[1].element).toBe('Fe');
+
+    // Unitless decimals and unitless ORCA lines MUST NOT fabricate kJ/mol
+    const unitlessDecimals = [
+      '2', '0.0', 'H 0 0 0', 'H 0.74 0 0',
+      '2', '1.0', 'H 0 0 0', 'H 1.10 0 0',
+      '2', '2.0', 'H 0 0 0', 'H 1.50 0 0'
+    ].join('\n');
+    expect(parseMultiFrameXyzTrajectory(unitlessDecimals, 'Decimals').energy.hasData).toBe(false);
+
+    const unitlessOrca = [
+      '2', 'Coordinates from ORCA-job E -7.400000', 'Pt 0 0 0', 'Fe 2.1 0 0',
+      '2', 'Coordinates from ORCA-job E -7.390000', 'Pt 0 0 0', 'Fe 2.4 0 0'
+    ].join('\n');
+    expect(parseMultiFrameXyzTrajectory(unitlessOrca, 'ORCA-unitless').energy.hasData).toBe(false);
+    expect(detectMultiFrameXyz(unitlessOrca)).toBe(true);
   });
 
   it('preserves exact narrow peaks in samplePoints and HCN triple bond', () => {
@@ -496,5 +521,158 @@ describe('IRC multi-frame XYZ & Molecule Explorer parser integrity', () => {
         }
       }
     }
+
+    for (const rxn of REACTIONS) {
+      if (rxn.id === 'sn2-walden') continue;
+      const en = ENGLISH_REACTION_DETAILS[rxn.id];
+      expect(en).toBeDefined();
+      expect(en.stageDetails?.length).toBe(rxn.stages.length);
+      for (const orb of rxn.orbitals) {
+        expect(en.orbitalDescriptions?.[orb.id]).toBeTruthy();
+      }
+    }
+  });
+
+  it('unified element registry preserves all 43 calibrated elements, supports Ti/Cr/Co/Ni, avoids fabricating uncalibrated radii, and rejects unknown symbols', () => {
+    expect(Object.keys(ELEMENT_STYLES).length).toBe(43);
+    expect(getElementStyle('Ti').atomicNumber).toBe(22);
+    expect(getElementStyle('Cr').atomicNumber).toBe(24);
+    expect(getElementStyle('Co').atomicNumber).toBe(27);
+    expect(getElementStyle('Ni').atomicNumber).toBe(28);
+
+    const uranium = getElementStyle('U');
+    expect(uranium.atomicNumber).toBe(92);
+    expect(uranium.vdwRadius).toBeNull();
+    expect(uranium.covalentRadius).toBeNull();
+
+    expect(isValidElementSymbol('Ti')).toBe(true);
+    expect(isValidElementSymbol('Xx')).toBe(false);
+    expect(() => normalizeElementSymbol('Xx')).toThrow();
+  });
+
+  it('extracts the exact C10 adamantane carbon cage (10 vertices, 12 edges, 4 CH + 6 CH2 = 16 H, 109.471°) from the Diamond unit cell', () => {
+    const graph = buildDiamondGraph();
+    expect(graph.sites.length).toBe(18);
+    const cage = extractAdamantaneCage(graph);
+    expect(cage.carbonIndices.length).toBe(10);
+    expect(cage.bonds.length).toBe(12);
+    expect(cage.degreeThreeCount).toBe(4);
+    expect(cage.degreeTwoCount).toBe(6);
+    expect(cage.hydrogenCount).toBe(16);
+
+    const adj = new Map<number, number[]>();
+    for (const idx of cage.carbonIndices) adj.set(idx, []);
+    for (const [i, j] of cage.bonds) {
+      adj.get(i)!.push(j);
+      adj.get(j)!.push(i);
+    }
+    for (const [center, nbs] of adj.entries()) {
+      for (let a = 0; a < nbs.length; a++) {
+        for (let b = a + 1; b < nbs.length; b++) {
+          const deg = angleDeg(
+            graph.sites[nbs[a]].frac,
+            graph.sites[center].frac,
+            graph.sites[nbs[b]].frac
+          );
+          expect(deg).toBeCloseTo(109.471, 2);
+        }
+      }
+    }
+  });
+
+  it('bundles offline 3D molecules (including exact C10H16 Adamantane) and preserves SMILES case in cache keys', () => {
+    expect(BUNDLED_MOLECULES.length).toBeGreaterThanOrEqual(8);
+    const adam = findBundledMolecule('adamantane');
+    expect(adam).not.toBeNull();
+    expect(adam!.formula).toBe('C₁₀H₁₆');
+    expect(adam!.atoms.length).toBe(26);
+    expect(adam!.bonds.length).toBe(28);
+    expect(findBundledMolecule('CCO')?.name).toBe('Ethanol');
+    expect(buildCacheKey('c1ccccc1', 'smiles')).not.toBe(buildCacheKey('C1CCCCC1', 'smiles'));
+  });
+
+  it('classifies PubChem 503/429/404/400/malformed responses honestly and uses POST for URL-unsafe SMILES', async () => {
+    const origFetch = globalThis.fetch;
+    try {
+      const mock503 = vi.fn(async () => new Response('Unavailable', { status: 503 }));
+      globalThis.fetch = mock503 as unknown as typeof fetch;
+      await expect(fetchMoleculeFromPubChem('Caffeine', 'auto')).rejects.toMatchObject({
+        name: 'LookupError',
+        code: 'service-unavailable'
+      });
+      expect(mock503).toHaveBeenCalledTimes(1);
+
+      globalThis.fetch = vi.fn(async () => new Response('Busy', { status: 429 })) as unknown as typeof fetch;
+      await expect(fetchMoleculeFromPubChem('Caffeine', 'name')).rejects.toMatchObject({
+        code: 'rate-limited'
+      });
+
+      globalThis.fetch = vi.fn(async () => new Response('Missing', { status: 404 })) as unknown as typeof fetch;
+      await expect(fetchMoleculeFromPubChem('NoSuchMoleculeXYZ', 'name')).rejects.toMatchObject({
+        code: 'not-found'
+      });
+
+      globalThis.fetch = vi.fn(async () => new Response('Bad Request', { status: 400 })) as unknown as typeof fetch;
+      await expect(fetchMoleculeFromPubChem('bad', 'smiles')).rejects.toMatchObject({
+        code: 'invalid-query'
+      });
+
+      globalThis.fetch = vi.fn(async () => new Response('not an sdf', { status: 200 })) as unknown as typeof fetch;
+      await expect(fetchMoleculeFromPubChem('702', 'cid')).rejects.toBeInstanceOf(LookupError);
+      await expect(fetchMoleculeFromPubChem('702', 'cid')).rejects.toMatchObject({
+        code: 'invalid-response'
+      });
+
+      const mockPost = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response('Unavailable', { status: 503 }));
+      globalThis.fetch = mockPost as unknown as typeof fetch;
+      await expect(fetchMoleculeFromPubChem('C#N', 'smiles')).rejects.toMatchObject({
+        code: 'service-unavailable'
+      });
+      expect(mockPost.mock.calls[0]?.[1]?.method).toBe('POST');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('round-trips teacher lesson links accurately across reactions, VSEPR, crystals, and explorer', () => {
+    const rxnSearch = serializeLessonStateToSearch({
+      mode: 'reactions',
+      lang: 'vi',
+      present: true,
+      rxnId: 'sn2-walden',
+      sn2: { substrate: 'secbutyl', leaving: 'Br', nucleophile: 'OH' },
+      t: 0.5,
+      cam: 'orbital',
+      vdw: false,
+      labels: true,
+      rulers: true,
+      orbitals: true,
+      vsepr: { single: 3, double: 0, lone: 1 },
+      crystal: 'nacl',
+      cage: false,
+      exploreCid: null,
+      exploreBundled: null
+    });
+    const parsedRxn = parseLessonStateFromSearch(rxnSearch);
+    expect(parsedRxn.mode).toBe('reactions');
+    expect(parsedRxn.present).toBe(true);
+    expect(parsedRxn.t).toBeCloseTo(0.5, 3);
+    expect(parsedRxn.cam).toBe('orbital');
+    expect(parsedRxn.vdw).toBe(false);
+
+    const crystalSearch = serializeLessonStateToSearch({
+      ...parsedRxn,
+      mode: 'crystals',
+      crystal: 'diamond',
+      cage: true,
+      present: false
+    });
+    const parsedCrystal = parseLessonStateFromSearch(crystalSearch);
+    expect(parsedCrystal.mode).toBe('crystals');
+    expect(parsedCrystal.crystal).toBe('diamond');
+    expect(parsedCrystal.cage).toBe(true);
+
+    const invalidVsepr = parseLessonStateFromSearch('?mode=vsepr&s=3&d=0&e=3');
+    expect(invalidVsepr.vsepr).toEqual({ single: 3, double: 0, lone: 1 });
   });
 });

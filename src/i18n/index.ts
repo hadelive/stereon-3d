@@ -20,6 +20,10 @@ export interface UiStrings {
   tryAgainLabel: string;
   undoLabel: string;
   substrateLabel: string;
+  copyLessonLink: string;
+  lessonLinkCopied: string;
+  localFileNotShareable: string;
+  offlineReady: string;
   orbitals: string;
   vdwShell: string;
   labels: string;
@@ -105,6 +109,10 @@ export const UI_STRINGS: Record<Locale, UiStrings> = {
     tryAgainLabel: 'Thử lại',
     undoLabel: 'Hoàn tác',
     substrateLabel: 'Cơ chất',
+    copyLessonLink: 'Link bài giảng',
+    lessonLinkCopied: 'Đã sao chép link bài giảng',
+    localFileNotShareable: 'File cục bộ không tạo được link chia sẻ — hãy gửi kèm tệp gốc',
+    offlineReady: 'Sẵn sàng ngoại tuyến',
     orbitals: 'Orbital',
     vdwShell: 'Vỏ vdW',
     labels: 'Nhãn',
@@ -188,6 +196,10 @@ export const UI_STRINGS: Record<Locale, UiStrings> = {
     tryAgainLabel: 'Try again',
     undoLabel: 'Undo',
     substrateLabel: 'Substrate',
+    copyLessonLink: 'Share link',
+    lessonLinkCopied: 'Lesson link copied',
+    localFileNotShareable: 'Local files stay on your device — share the file directly instead',
+    offlineReady: 'Ready offline',
     orbitals: 'Orbitals',
     vdwShell: 'vdW Shell',
     labels: 'Labels',

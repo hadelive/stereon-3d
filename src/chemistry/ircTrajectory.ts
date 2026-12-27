@@ -1,5 +1,5 @@
 import { AtomSpec, BondSpec, ElementSymbol, ReactionMechanism, Vec3 } from './types';
-import { getElementStyle } from './parsers';
+import { getElementStyle, normalizeElementSymbol } from './elements';
 import { clamp, lerpVec3 } from './math';
 
 interface ParsedEnergyToken {
@@ -15,17 +15,6 @@ interface IrcFrame {
 const MAX_FRAMES = 500;
 const MAX_ATOMS = 500;
 
-const VALID_ELEMENT_RE = /^[A-Z][a-z]?$/;
-
-function normalizeElementSymbol(raw: string): ElementSymbol {
-  const clean = raw.trim();
-  const norm = clean.charAt(0).toUpperCase() + clean.slice(1).toLowerCase();
-  if (!VALID_ELEMENT_RE.test(norm)) {
-    throw new Error(`Ký hiệu nguyên tố không hợp lệ trong .xyz: "${raw}".`);
-  }
-  return norm;
-}
-
 function detectUnit(text: string): ParsedEnergyToken['unit'] {
   const lower = text.toLowerCase();
   if (/\b(?:kj\/mol|kj)\b/.test(lower)) return 'kj';
@@ -37,8 +26,8 @@ function detectUnit(text: string): ParsedEnergyToken['unit'] {
 
 /**
  * Parses an energy value & unit from an XYZ comment line.
- * Supports xTB ("energy: -12.345"), ORCA ("E -7.40", "Coordinates from ORCA-job ... E -7.40"),
- * Gaussian ("SCF Done: ... = -93.12"), explicit units ("12.5 kJ/mol"), or a standalone float.
+ * Only energies with explicit units (Eh/Hartree/a.u., kJ/mol, kcal/mol, eV) are converted to kJ/mol;
+ * unitless comments never receive guessed units.
  */
 export function parseEnergyFromComment(line: string): ParsedEnergyToken | undefined {
   const trimmed = line.trim();
@@ -46,18 +35,18 @@ export function parseEnergyFromComment(line: string): ParsedEnergyToken | undefi
 
   const unit = detectUnit(trimmed);
 
-  // Labeled with = or :  (e.g. "Energy = -93.42850", "energy: -12.345", "SCF Done: E(RB3LYP) = -93.4")
+  // Labeled with = or : (e.g. "Energy = -93.42850 Eh", "energy: -12.345 kcal/mol", "SCF Done: E(RB3LYP) = -93.4 Eh")
   const labeled = trimmed.match(/(?:energy|scf(?:\s+done)?(?:\s*[:=]\s*e\([^)]+\))?|(?:\b)e)\s*[:=]\s*([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)/i);
   if (labeled) {
     const val = Number(labeled[1]);
     if (Number.isFinite(val)) return { value: val, unit };
   }
 
-  // ORCA standalone "E <number>" without "=" (e.g. "Coordinates from ORCA-job ... E -7.400000")
+  // ORCA standalone "E <number>" without "=" — preserves declared unit only (never guesses Hartree if unitless!)
   const orcaE = trimmed.match(/(?:^|\s)E\s+([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)(?:\s|$)/);
   if (orcaE) {
     const val = Number(orcaE[1]);
-    if (Number.isFinite(val)) return { value: val, unit: unit === 'unknown' ? 'hartree' : unit };
+    if (Number.isFinite(val)) return { value: val, unit };
   }
 
   // Bare number with explicit unit (e.g. "0 kJ/mol", "1 eV", "-93.4285 Eh")
@@ -67,7 +56,7 @@ export function parseEnergyFromComment(line: string): ParsedEnergyToken | undefi
     if (Number.isFinite(val)) return { value: val, unit: detectUnit(bareWithUnit[2]) };
   }
 
-  // Bare decimal float ONLY (e.g. "-93.4285") — never mistake bare integer frame indices ("0", "1", "2") for energies!
+  // Bare decimal float carries unit: 'unknown' so downstream rejects unlabelled units cleanly
   const bareFloat = trimmed.match(/^([-+]?\d+\.\d+(?:[eE][-+]?\d+)?)$/);
   if (bareFloat) {
     const val = Number(bareFloat[1]);
@@ -77,19 +66,14 @@ export function parseEnergyFromComment(line: string): ParsedEnergyToken | undefi
   return undefined;
 }
 
-/**
- * Parses a multi-frame quantum chemistry IRC / NEB trajectory (.xyz) exported from
- * xTB, ORCA, Gaussian, or Psi4 into a validated Stereon ReactionMechanism.
- *
- * Scientific integrity rules:
- * - Never invents synthetic energies when energy data is missing or incomplete.
- * - Preserves all real element symbols (never converts Pt/Fe/Na/B/Si to Carbon).
- * - Rejects malformed numbers, truncated frames, mismatched atom counts, or reordered elements.
- * - Preserves exact frame energies so narrow peaks are never skipped in EnergyDiagram.
- */
+export interface ParseIrcOptions {
+  origin?: 'imported' | 'illustrated';
+}
+
 export function parseMultiFrameXyzTrajectory(
   xyzText: string,
-  title: string
+  title: string,
+  options: ParseIrcOptions = {}
 ): ReactionMechanism {
   const rawLines = xyzText.replace(/\r\n/g, '\n').split('\n');
   const frames: IrcFrame[] = [];
@@ -199,12 +183,13 @@ export function parseMultiFrameXyzTrajectory(
     return lerpVec3(frames[lo].coords[atomIdx], frames[hi].coords[atomIdx], frac);
   };
 
-  // Strict per-frame energy handling: NEVER fabricate synthetic bell curves or mis-scale mixed units
-  const allHaveTokens = frames.every((fr) => fr.energy !== undefined);
-  const hasExplicitUnits = frames.some((fr) => fr.energy && fr.energy.unit !== 'unknown');
-  const hasUnknownUnits = frames.some((fr) => fr.energy && fr.energy.unit === 'unknown');
-  // Reject mixed explicit + unknown units rather than silently guessing
-  const hasCompleteEnergies = allHaveTokens && !(hasExplicitUnits && hasUnknownUnits);
+  // Strict per-frame energy handling: NEVER invent synthetic curves or guess missing units!
+  const hasCompleteEnergies = frames.every(
+    (fr) =>
+      fr.energy !== undefined &&
+      fr.energy.unit !== 'unknown' &&
+      Number.isFinite(fr.energy.value)
+  );
 
   let relEnergies: number[] = [];
   let peakIdx = Math.floor(frames.length / 2);
@@ -220,19 +205,7 @@ export function parseMultiFrameXyzTrajectory(
   };
 
   if (hasCompleteEnergies) {
-    let kjVals: number[];
-    if (hasExplicitUnits) {
-      // Convert EACH frame using its own declared unit (handles e.g. "0 kJ/mol, 1 eV, 0 kJ/mol" accurately!)
-      kjVals = frames.map((fr) => fr.energy!.value * unitFactor(fr.energy!.unit));
-    } else {
-      const rawVals = frames.map((fr) => fr.energy!.value);
-      const rawDiffs = rawVals.map((v) => v - rawVals[0]);
-      const allNegativeQuantum = rawVals.every((v) => v < -1.0);
-      const maxAbsDiff = Math.max(...rawDiffs.map(Math.abs));
-      const scale = allNegativeQuantum && maxAbsDiff < 2.0 ? 2625.5 : 1;
-      kjVals = rawVals.map((v) => v * scale);
-    }
-
+    const kjVals = frames.map((fr) => fr.energy!.value * unitFactor(fr.energy!.unit));
     const e0 = kjVals[0];
     relEnergies = kjVals.map((v) => v - e0);
 
@@ -276,8 +249,10 @@ export function parseMultiFrameXyzTrajectory(
 
   for (let a = 0; a < elements.length; a++) {
     const rA = getElementStyle(elements[a]).covalentRadius;
+    if (rA === null) continue;
     for (let b = a + 1; b < elements.length; b++) {
       const rB = getElementStyle(elements[b]).covalentRadius;
+      if (rB === null) continue;
       const sumR = rA + rB;
       const distAt = (idx: number) => {
         const p1 = frames[idx].coords[a];
@@ -427,9 +402,19 @@ export function parseMultiFrameXyzTrajectory(
       productLabel: `Frame ${frames.length}`
     },
     provenance: {
-      origin: 'imported',
-      labelVi: hasCompleteEnergies ? 'Quỹ đạo .xyz (kèm ΔE)' : 'Quỹ đạo .xyz (chỉ tọa độ)',
-      labelEn: hasCompleteEnergies ? 'Imported .xyz (with ΔE)' : 'Imported .xyz (coords only)'
+      origin: options.origin ?? 'imported',
+      labelVi:
+        options.origin === 'illustrated'
+          ? 'Mẫu quỹ đạo minh hoạ (.xyz)'
+          : hasCompleteEnergies
+            ? 'Quỹ đạo .xyz (kèm ΔE)'
+            : 'Chỉ có tọa độ. Thiếu đơn vị năng lượng.',
+      labelEn:
+        options.origin === 'illustrated'
+          ? 'Illustrative sample (.xyz)'
+          : hasCompleteEnergies
+            ? 'Imported .xyz (with ΔE)'
+            : 'Coordinates only. Energy units are missing.'
     },
     reference: {
       domain: 'Hoá Lượng tử · Quỹ đạo đa khung .xyz',

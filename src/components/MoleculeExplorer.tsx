@@ -5,34 +5,34 @@ import { Layers, Loader2, RefreshCw, RotateCcw, Search, Tag, Upload, X } from 'l
 import { Locale } from '../i18n';
 import {
   BUILTIN_ETHANOL,
+  detectMultiFrameXyz,
   fetchMoleculeFromPubChem,
+  formatLookupError,
   getElementStyle,
+  MAX_STRUCTURE_FILE_BYTES,
+  normalizeChemQuery,
   ParsedMolecule,
   parseSdfV2000,
   parseXyz,
   QueryMode
 } from '../chemistry/parsers';
+import { BUNDLED_MOLECULES, findBundledMolecule } from '../chemistry/bundledMolecules';
+import { buildCacheKey, getCachedMolecule, putCachedMolecule } from '../chemistry/moleculeCache';
 import { angleDeg, distance3 } from '../chemistry/math';
 import { Vec3 } from '../chemistry/types';
+import { attachWebglContextLifecycle } from './webglLifecycle';
 
 interface MoleculeExplorerProps {
   locale: Locale;
   presentMode: boolean;
   drawingActive?: boolean;
+  initialCid?: number | null;
+  initialBundled?: string | null;
+  onShareStateChange?: (state: { cid: number | null; bundled: string | null; isLocalFile: boolean }) => void;
+  onOpenTrajectory?: (xyzText: string, title: string) => void;
   onViewportChange?: () => void;
   overlay?: React.ReactNode;
 }
-
-const SAMPLE_MOLECULES = [
-  'Aspirin',
-  'Caffeine',
-  'Ibuprofen',
-  'Glucose',
-  'Benzene',
-  'Paracetamol',
-  'Vitamin C',
-  'Ethanol'
-];
 
 const UP = new THREE.Vector3(0, 1, 0);
 
@@ -89,19 +89,40 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
   locale,
   presentMode,
   drawingActive = false,
+  initialCid = null,
+  initialBundled = null,
+  onShareStateChange,
+  onOpenTrajectory,
   onViewportChange,
   overlay
 }) => {
-  const [query, setQuery] = useState<string>('Caffeine');
+  const initialMol =
+    (initialBundled ? findBundledMolecule(initialBundled) : null) ??
+    (initialCid ? findBundledMolecule(String(initialCid)) : null) ??
+    BUILTIN_ETHANOL;
+
+  const [query, setQuery] = useState<string>('');
   const [queryMode, setQueryMode] = useState<QueryMode>('auto');
-  const [molecule, setMolecule] = useState<ParsedMolecule>(BUILTIN_ETHANOL);
+  const [molecule, setMolecule] = useState<ParsedMolecule>(initialMol);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const [pendingTrajectory, setPendingTrajectory] = useState<{ text: string; title: string } | null>(
+    null
+  );
+  const [isDragOver, setIsDragOver] = useState<boolean>(false);
   const [showVdw, setShowVdw] = useState<boolean>(false);
   const [showLabels, setShowLabels] = useState<boolean>(true);
   const [autoRotate, setAutoRotate] = useState<boolean>(false);
   const [selectedIndices, setSelectedIndices] = useState<number[]>([]);
   const [resetSignal, setResetSignal] = useState<number>(0);
+
+  useEffect(() => {
+    onShareStateChange?.({
+      cid: molecule.source === 'pubchem' ? (molecule.cid ?? null) : null,
+      bundled: molecule.source === 'builtin' ? molecule.name.toLowerCase() : null,
+      isLocalFile: molecule.source === 'file'
+    });
+  }, [molecule, onShareStateChange]);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const labelLayerRef = useRef<HTMLDivElement | null>(null);
@@ -135,35 +156,54 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
   drawingActiveRef.current = drawingActive;
   const onViewportChangeRef = useRef(onViewportChange);
   onViewportChangeRef.current = onViewportChange;
+  const contextLostRef = useRef<boolean>(false);
+  const [contextLost, setContextLost] = useState<boolean>(false);
 
   const loadByQuery = async (raw: string, modeOverride?: QueryMode) => {
     const clean = raw.trim();
     if (!clean) return;
+    const effectiveMode = modeOverride ?? queryMode;
 
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
     const reqId = ++requestIdRef.current;
 
-    setLoading(true);
     setError(null);
+    setPendingTrajectory(null);
     setSelectedIndices([]);
 
+    // 1. Check bundled offline library first (instant, zero network!)
+    const normalized =
+      effectiveMode === 'smiles' || effectiveMode === 'cid' ? clean : normalizeChemQuery(clean);
+    const bundled = findBundledMolecule(normalized);
+    if (bundled) {
+      setLoading(false);
+      setMolecule(bundled);
+      return;
+    }
+
+    // 2. Check bounded IndexedDB cache (preserving SMILES capitalization & query mode)
+    const cacheKey = buildCacheKey(normalized, effectiveMode);
+    setLoading(true);
     try {
-      const mol = await fetchMoleculeFromPubChem(clean, modeOverride ?? queryMode, controller.signal);
+      const cached = await getCachedMolecule(cacheKey);
+      if (reqId !== requestIdRef.current) return;
+      if (cached) {
+        setMolecule(cached);
+        setLoading(false);
+        return;
+      }
+
+      const mol = await fetchMoleculeFromPubChem(clean, effectiveMode, controller.signal);
       if (reqId !== requestIdRef.current) return;
       setMolecule(mol);
       setSelectedIndices([]);
+      void putCachedMolecule(cacheKey, mol);
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
       if (reqId !== requestIdRef.current) return;
-      setError(
-        err instanceof Error
-          ? err.message
-          : locale === 'vi'
-            ? 'Không tải được dữ liệu cấu trúc từ PubChem.'
-            : 'Could not fetch structure from PubChem.'
-      );
+      setError(formatLookupError(err, clean, locale));
     } finally {
       if (reqId === requestIdRef.current) {
         setLoading(false);
@@ -171,34 +211,60 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
     }
   };
 
+  // Zero automatic PubChem requests on cold mount! Only fetch if explicitly deep-linked via ?cid=
   useEffect(() => {
-    void loadByQuery('Caffeine', 'name');
+    if (initialCid && !findBundledMolecule(String(initialCid))) {
+      void loadByQuery(String(initialCid), 'cid');
+    }
     return () => {
       abortRef.current?.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const loadLocalStructureFile = async (file: File) => {
+    const lowerName = file.name.toLowerCase();
+    if (!/\.(sdf|mol|xyz)$/.test(lowerName)) {
+      setError(
+        locale === 'vi'
+          ? `Định dạng không được hỗ trợ ("${file.name}"). Chỉ hỗ trợ .sdf, .mol và .xyz.`
+          : `Unsupported format ("${file.name}"). Only .sdf, .mol, and .xyz files are supported.`
+      );
+      return;
+    }
+    if (file.size > MAX_STRUCTURE_FILE_BYTES) {
+      setError(
+        locale === 'vi'
+          ? 'Tệp vượt quá giới hạn 2 MB để bảo đảm hiệu năng trên trình duyệt.'
+          : 'File exceeds the 2 MB browser safety limit.'
+      );
+      return;
+    }
 
-    // Cancel any in-flight PubChem request so it can NEVER overwrite the uploaded file!
     abortRef.current?.abort();
-    requestIdRef.current += 1;
+    const reqId = ++requestIdRef.current;
     setLoading(false);
     setError(null);
+    setPendingTrajectory(null);
     setSelectedIndices([]);
 
     try {
       const text = await file.text();
+      if (reqId !== requestIdRef.current) return;
       const baseName = file.name.replace(/\.(sdf|mol|xyz)$/i, '');
-      const parsed = file.name.toLowerCase().endsWith('.xyz')
-        ? parseXyz(text, baseName)
-        : parseSdfV2000(text, baseName, 'file');
-      setMolecule(parsed);
+      if (lowerName.endsWith('.xyz')) {
+        if (detectMultiFrameXyz(text)) {
+          setPendingTrajectory({ text, title: baseName });
+        }
+        const parsed = parseXyz(text, baseName);
+        setMolecule(parsed);
+      } else {
+        const parsed = parseSdfV2000(text, baseName, 'file');
+        setMolecule(parsed);
+      }
       setQuery(baseName);
     } catch (err) {
+      if (reqId !== requestIdRef.current) return;
       setError(
         err instanceof Error
           ? err.message
@@ -206,9 +272,14 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
             ? 'Không đọc được file cấu trúc.'
             : 'Failed to parse structure file.'
       );
-    } finally {
-      e.target.value = '';
     }
+  };
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await loadLocalStructureFile(file);
   };
 
   // Initialize Three.js daylight studio once
@@ -233,6 +304,16 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.06;
     container.appendChild(renderer.domElement);
+    const detachWebglLifecycle = attachWebglContextLifecycle(renderer.domElement, {
+      onLost: () => {
+        contextLostRef.current = true;
+        setContextLost(true);
+      },
+      onRestored: () => {
+        contextLostRef.current = false;
+        setContextLost(false);
+      }
+    });
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
@@ -349,6 +430,7 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
 
     const animate = () => {
       raf = requestAnimationFrame(animate);
+      if (contextLostRef.current) return;
       controls.enabled = !drawingActiveRef.current;
       if (!drawingActiveRef.current) {
         controls.autoRotate = stateRef.current.autoRotate;
@@ -434,6 +516,7 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
       renderer.domElement.removeEventListener('pointerdown', onDown);
       renderer.domElement.removeEventListener('pointerup', onUp);
       ro.disconnect();
+      detachWebglLifecycle();
       controls.removeEventListener('start', onControlsStart);
       controls.dispose();
       renderer.dispose();
@@ -513,22 +596,24 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
       molGroup.add(mesh);
       atomMeshes.push(mesh);
 
-      let vdwMat = vdwMatCache.get(a.element);
-      if (!vdwMat) {
-        vdwMat = new THREE.MeshPhysicalMaterial({
-          color: style.color,
-          roughness: 0.55,
-          transparent: true,
-          opacity: 0.16,
-          depthWrite: false
-        });
-        vdwMatCache.set(a.element, vdwMat);
+      if (style.vdwRadius !== null) {
+        let vdwMat = vdwMatCache.get(a.element);
+        if (!vdwMat) {
+          vdwMat = new THREE.MeshPhysicalMaterial({
+            color: style.color,
+            roughness: 0.55,
+            transparent: true,
+            opacity: 0.16,
+            depthWrite: false
+          });
+          vdwMatCache.set(a.element, vdwMat);
+        }
+        const vdwMesh = new THREE.Mesh(shared.vdw, vdwMat);
+        vdwMesh.position.copy(pos);
+        // True physical van der Waals radius matching stated r(vdW) in inspector
+        vdwMesh.scale.setScalar(style.vdwRadius);
+        vdwGroup.add(vdwMesh);
       }
-      const vdwMesh = new THREE.Mesh(shared.vdw, vdwMat);
-      vdwMesh.position.copy(pos);
-      // True physical van der Waals radius matching stated r(vdW) in inspector
-      vdwMesh.scale.setScalar(style.vdwRadius);
-      vdwGroup.add(vdwMesh);
     }
 
     atomMeshesRef.current = atomMeshes;
@@ -760,7 +845,7 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
       return {
         kind: 'atom' as const,
         label: `${a0.element}${a0.index + 1}${style.atomicNumber ? ` (Z = ${style.atomicNumber})` : ''}`,
-        value: `r(vdW) ${style.vdwRadius.toFixed(2)} Å`
+        value: style.vdwRadius !== null ? `r(vdW) ${style.vdwRadius.toFixed(2)} Å` : 'r(vdW) —'
       };
     }
     return null;
@@ -790,8 +875,38 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
   return (
     <main className={`studio-layout ${presentMode ? 'is-presenting' : ''}`}>
       <section className="studio-stage" aria-label="Molecule Explorer">
-        <div className="viewport-canvas-region">
+        <div
+          className={`viewport-canvas-region ${isDragOver ? 'is-drop-active' : ''}`}
+          onDragOver={(e) => {
+            if (e.dataTransfer.types.includes('Files')) {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'copy';
+              if (!isDragOver) setIsDragOver(true);
+            }
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setIsDragOver(false);
+            }
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            setIsDragOver(false);
+            const file = e.dataTransfer.files?.[0];
+            if (file) void loadLocalStructureFile(file);
+          }}
+        >
           <div className="viewport-canvas-wrap" ref={containerRef} />
+
+          {isDragOver && (
+            <div className="drop-zone-overlay" role="status">
+              <span>
+                {locale === 'vi'
+                  ? 'Thả tệp .sdf / .mol / .xyz vào đây (xử lý hoàn toàn cục bộ)'
+                  : 'Drop .sdf / .mol / .xyz file here (stays 100% local)'}
+              </span>
+            </div>
+          )}
 
           <div className="stage-float-tl">
             <div className="float-formula-head">
@@ -884,6 +999,18 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
           )}
 
           {overlay}
+          {contextLost && (
+            <div className="webgl-recovery-banner" role="alert">
+              <p className="body-copy-sm">
+                {locale === 'vi'
+                  ? 'Ngữ cảnh đồ họa 3D tạm gián đoạn. Phân tử đang xem vẫn được giữ nguyên.'
+                  : '3D graphics context was interrupted. Your active molecule is preserved.'}
+              </p>
+              <button type="button" className="btn-vermilion" onClick={() => window.location.reload()}>
+                {locale === 'vi' ? 'Khởi động lại 3D' : 'Restore 3D'}
+              </button>
+            </div>
+          )}
 
           {measurement ? (
             <div className="measure-chip" role="status">
@@ -914,21 +1041,26 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
         </div>
 
         <div className="studio-bottom-strip">
-          <div className="preset-row" role="group">
-            {SAMPLE_MOLECULES.map((name) => (
+          <div className="preset-row" role="group" aria-label={locale === 'vi' ? 'Phân tử mẫu ngoại tuyến' : 'Bundled offline molecules'}>
+            {BUNDLED_MOLECULES.map((mol) => (
               <button
-                key={name}
+                key={mol.name}
                 type="button"
                 className={`segment-btn ${
-                  molecule.name.toLowerCase() === name.toLowerCase() ? 'is-active' : ''
+                  molecule.name.toLowerCase() === mol.name.toLowerCase() ? 'is-active' : ''
                 }`}
                 onClick={() => {
-                  setQuery(name);
-                  setQueryMode('name');
-                  void loadByQuery(name, 'name');
+                  abortRef.current?.abort();
+                  requestIdRef.current += 1;
+                  setLoading(false);
+                  setError(null);
+                  setPendingTrajectory(null);
+                  setSelectedIndices([]);
+                  setQuery('');
+                  setMolecule(mol);
                 }}
               >
-                {name}
+                {mol.name}
               </button>
             ))}
           </div>
@@ -1002,6 +1134,22 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
             </div>
 
             {error && <p className="error-inline">{error}</p>}
+            {pendingTrajectory && onOpenTrajectory && (
+              <div className="warning-inline trajectory-detect-box">
+                <span>
+                  {locale === 'vi'
+                    ? 'Phát hiện tệp .xyz đa khung (quỹ đạo phản ứng IRC/NEB).'
+                    : 'Detected a multi-frame .xyz reaction trajectory.'}
+                </span>
+                <button
+                  type="button"
+                  className="stage-cue-btn"
+                  onClick={() => onOpenTrajectory(pendingTrajectory.text, pendingTrajectory.title)}
+                >
+                  {locale === 'vi' ? 'Mở trong Phản ứng 3D' : 'Open in 3D Reactions'}
+                </button>
+              </div>
+            )}
             {molecule.dimension === 2 && (
               <p className="warning-inline">
                 {locale === 'vi'
@@ -1035,7 +1183,13 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
             <div className="compact-stats">
               <div className="compact-stat">
                 <span className="compact-stat-key">
-                  {locale === 'vi' ? 'Công thức' : 'Formula'}
+                  {molecule.formulaFromExplicitAtoms
+                    ? locale === 'vi'
+                      ? 'Nguyên tử hiển thị'
+                      : 'Explicit atoms'
+                    : locale === 'vi'
+                      ? 'Công thức'
+                      : 'Formula'}
                 </span>
                 <span className="compact-stat-val">{molecule.formula}</span>
               </div>

@@ -6,6 +6,7 @@
   --bg-rail: #faf9f5;
   --bg-recessed: #ece8df;
   --bg-hover: #e5e0d5;
+  --bg-overlay: rgba(244, 242, 236, 0.93);
 
   /* Crisp structural hairlines */
   --border-subtle: #ded9cd;

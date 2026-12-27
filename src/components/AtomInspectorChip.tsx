@@ -1,7 +1,7 @@
 import React from 'react';
 import { X } from 'lucide-react';
 import { ReactionMechanism } from '../chemistry/types';
-import { getReactionElementStyle } from '../chemistry/elements';
+import { getElementStyle } from '../chemistry/elements';
 import { distance3 } from '../chemistry/math';
 import { Locale } from '../i18n';
 
@@ -23,7 +23,7 @@ export const AtomInspectorChip: React.FC<AtomInspectorChipProps> = ({
   const atom = reaction.atoms.find((a) => a.id === atomId);
   if (!atom) return null;
 
-  const style = getReactionElementStyle(atom.element);
+  const style = getElementStyle(atom.element);
   const atomPos = atom.pos(t);
   const charge = atom.charge ? atom.charge(t) : null;
 
@@ -96,8 +96,10 @@ export const AtomInspectorChip: React.FC<AtomInspectorChipProps> = ({
         </button>
       </div>
       <div className="atom-inspector-meta">
-        <span>Z = {style.atomicNumber}</span>
-        <span>r(vdW) = {style.vdwRadius.toFixed(2)} Å</span>
+        <span>Z = {style.atomicNumber > 0 ? style.atomicNumber : '—'}</span>
+        <span>
+          r(vdW) = {style.vdwRadius !== null ? `${style.vdwRadius.toFixed(2)} Å` : '—'}
+        </span>
       </div>
       {activeBonds.length > 0 && (
         <div className="atom-inspector-bonds">

@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { Box, Grid2x2, RefreshCw, RotateCcw } from 'lucide-react';
+import { Box, Grid2x2, Hexagon, RefreshCw, RotateCcw } from 'lucide-react';
 import { Locale, UiStrings } from '../i18n';
+import { buildDiamondGraph, extractAdamantaneCage } from '../chemistry/diamond';
+import { attachWebglContextLifecycle } from './webglLifecycle';
 
-type CrystalId = 'nacl' | 'cscl' | 'diamond' | 'fcc';
+export type CrystalId = 'nacl' | 'cscl' | 'diamond' | 'fcc';
 
 interface CrystalAtom {
   pos: [number, number, number]; // Fractional coordinates in [0, 1]
@@ -70,38 +72,22 @@ function buildCsCl(): { atoms: CrystalAtom[]; bonds: Array<[number, number]> } {
 }
 
 function buildDiamond(): { atoms: CrystalAtom[]; bonds: Array<[number, number]> } {
-  const atoms: CrystalAtom[] = [];
-  const bonds: Array<[number, number]> = [];
-  const fccSites: Array<[number, number, number]> = [
-    [0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1],
-    [1, 1, 0], [1, 0, 1], [0, 1, 1], [1, 1, 1],
-    [0.5, 0.5, 0], [0.5, 0.5, 1], [0.5, 0, 0.5], [0.5, 1, 0.5], [0, 0.5, 0.5], [1, 0.5, 0.5]
-  ];
-  for (const p of fccSites) {
-    atoms.push({ pos: p, color: 0x2c2d31, radius: 0.28, species: 'C (FCC)' });
-  }
-  const tetraSites: Array<[number, number, number]> = [
-    [0.25, 0.25, 0.25],
-    [0.75, 0.75, 0.25],
-    [0.75, 0.25, 0.75],
-    [0.25, 0.75, 0.75]
-  ];
-  for (const p of tetraSites) {
-    atoms.push({ pos: p, color: 0xc84324, radius: 0.28, species: 'C (tứ diện)' });
-  }
-  const bondDist = Math.sqrt(3) / 4;
-  for (let i = 0; i < atoms.length; i++) {
-    for (let j = i + 1; j < atoms.length; j++) {
-      const d = Math.hypot(
-        atoms[i].pos[0] - atoms[j].pos[0],
-        atoms[i].pos[1] - atoms[j].pos[1],
-        atoms[i].pos[2] - atoms[j].pos[2]
-      );
-      if (Math.abs(d - bondDist) < 0.03) bonds.push([i, j]);
-    }
-  }
-  return { atoms, bonds };
+  const graph = buildDiamondGraph();
+  const atoms: CrystalAtom[] = graph.sites.map((site) => ({
+    pos: site.frac,
+    color: site.kind === 'interior' ? 0xc84324 : 0x2c2d31,
+    radius: 0.28,
+    species: site.kind === 'interior' ? 'C (tứ diện)' : 'C (FCC)'
+  }));
+  return { atoms, bonds: graph.bonds };
 }
+
+const DIAMOND_GRAPH = buildDiamondGraph();
+const ADAMANTANE_CAGE = extractAdamantaneCage(DIAMOND_GRAPH);
+const ADAMANTANE_INDEX_SET = new Set<number>(ADAMANTANE_CAGE.carbonIndices);
+const ADAMANTANE_BOND_SET = new Set<string>(
+  ADAMANTANE_CAGE.bonds.map(([i, j]) => (i < j ? `${i}-${j}` : `${j}-${i}`))
+);
 
 function buildFccMetal(): { atoms: CrystalAtom[]; bonds: Array<[number, number]> } {
   const atoms: CrystalAtom[] = [];
@@ -237,6 +223,9 @@ interface CrystalStudioProps {
   strings: UiStrings;
   presentMode: boolean;
   drawingActive?: boolean;
+  initialCrystal?: CrystalId;
+  initialCage?: boolean;
+  onStateChange?: (state: { crystalId: CrystalId; showAdamantane: boolean }) => void;
   onViewportChange?: () => void;
   overlay?: React.ReactNode;
 }
@@ -246,13 +235,32 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
   strings,
   presentMode,
   drawingActive = false,
+  initialCrystal = 'nacl',
+  initialCage = false,
+  onStateChange,
   onViewportChange,
   overlay
 }) => {
-  const [crystalId, setCrystalId] = useState<CrystalId>('nacl');
+  const [crystalId, setCrystalId] = useState<CrystalId>(initialCrystal);
   const [explode, setExplode] = useState<number>(0);
   const [slice, setSlice] = useState<number>(1);
   const [supercell, setSupercell] = useState<boolean>(false);
+  const [showAdamantane, setShowAdamantane] = useState<boolean>(
+    initialCrystal === 'diamond' && initialCage
+  );
+  const savedLatticeRef = useRef<{ explode: number; slice: number; supercell: boolean }>({
+    explode: 0,
+    slice: 1,
+    supercell: false
+  });
+  const cageActive = crystalId === 'diamond' && showAdamantane;
+  const effectiveSupercell = cageActive ? false : supercell;
+  const effectiveExplode = cageActive ? 0 : explode;
+  const effectiveSlice = cageActive ? 1 : slice;
+
+  useEffect(() => {
+    onStateChange?.({ crystalId, showAdamantane: cageActive });
+  }, [crystalId, cageActive, onStateChange]);
   const [showBox, setShowBox] = useState<boolean>(true);
   const [autoRotate, setAutoRotate] = useState<boolean>(false);
   const [resetSignal, setResetSignal] = useState<number>(0);
@@ -275,6 +283,8 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
   drawingActiveRef.current = drawingActive;
   const onViewportChangeRef = useRef(onViewportChange);
   onViewportChangeRef.current = onViewportChange;
+  const contextLostRef = useRef<boolean>(false);
+  const [contextLost, setContextLost] = useState<boolean>(false);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -297,6 +307,16 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.06;
     container.appendChild(renderer.domElement);
+    const detachWebglLifecycle = attachWebglContextLifecycle(renderer.domElement, {
+      onLost: () => {
+        contextLostRef.current = true;
+        setContextLost(true);
+      },
+      onRestored: () => {
+        contextLostRef.current = false;
+        setContextLost(false);
+      }
+    });
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
@@ -362,6 +382,7 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
     let raf = 0;
     const animate = () => {
       raf = requestAnimationFrame(animate);
+      if (contextLostRef.current) return;
       controls.enabled = !drawingActiveRef.current;
       if (!drawingActiveRef.current) {
         controls.autoRotate = autoRotateRef.current;
@@ -379,6 +400,7 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
 
     return () => {
       cancelAnimationFrame(raf);
+      detachWebglLifecycle();
       controls.removeEventListener('start', onControlsStart);
       ro.disconnect();
       controls.dispose();
@@ -429,39 +451,44 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
       }
     }
 
-    const cellSize = supercell ? 2.1 : 3.0;
-    const repeats = supercell ? [0, 1] : [0];
-    const centerOffset = supercell ? cellSize : cellSize * 0.5;
+    const cellSize = effectiveSupercell ? 2.1 : 3.0;
+    const repeats = effectiveSupercell ? [0, 1] : [0];
+    const centerOffset = effectiveSupercell ? cellSize : cellSize * 0.5;
     const up = new THREE.Vector3(0, 1, 0);
 
-    const seen = new Map<string, { pos: THREE.Vector3; yFrac: number; color: number; radius: number }>();
+    const seen = new Map<
+      string,
+      { pos: THREE.Vector3; yFrac: number; color: number; radius: number; faded: boolean }
+    >();
 
     for (const rx of repeats) {
       for (const ry of repeats) {
         for (const rz of repeats) {
-          for (const a of unitData.atoms) {
+          for (let atomIdx = 0; atomIdx < unitData.atoms.length; atomIdx++) {
+            const a = unitData.atoms[atomIdx];
             const fx = a.pos[0] + rx;
             const fy = a.pos[1] + ry;
             const fz = a.pos[2] + rz;
             const keyStr = `${Math.round(fx * 4)}_${Math.round(fy * 4)}_${Math.round(fz * 4)}`;
             if (seen.has(keyStr)) continue;
 
-            const yMax = supercell ? 2 : 1;
+            const yMax = effectiveSupercell ? 2 : 1;
             const yFrac = fy / yMax;
 
             const wx = fx * cellSize - centerOffset;
             const wy = fy * cellSize - centerOffset;
             const wz = fz * cellSize - centerOffset;
 
-            const explodeScale = 1 + explode * 0.65;
-            const layerLift = explode * (yFrac - 0.5) * 1.4;
-            // Global (111) layer coloring for FCC metal stays consistent across 2x2x2 supercells!
+            const explodeScale = 1 + effectiveExplode * 0.65;
+            const layerLift = effectiveExplode * (yFrac - 0.5) * 1.4;
             const atomColor = crystal.id === 'fcc' ? fccLayerColor(fx, fy, fz) : a.color;
+            const faded = cageActive && !ADAMANTANE_INDEX_SET.has(atomIdx);
             seen.set(keyStr, {
               pos: new THREE.Vector3(wx * explodeScale, wy * explodeScale + layerLift, wz * explodeScale),
               yFrac,
               color: atomColor,
-              radius: a.radius * (supercell ? 0.72 : 1)
+              radius: a.radius * (effectiveSupercell ? 0.72 : faded ? 0.78 : 1),
+              faded
             });
           }
 
@@ -471,13 +498,13 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
             const lineMat = new THREE.LineBasicMaterial({
               color: 0x78736a,
               transparent: true,
-              opacity: 0.55
+              opacity: cageActive ? 0.32 : 0.55
             });
             const wire = new THREE.LineSegments(edges, lineMat);
             const bx = (rx + 0.5) * cellSize - centerOffset;
             const by = (ry + 0.5) * cellSize - centerOffset;
             const bz = (rz + 0.5) * cellSize - centerOffset;
-            const sc = 1 + explode * 0.65;
+            const sc = 1 + effectiveExplode * 0.65;
             wire.position.set(bx * sc, by * sc, bz * sc);
             grp.add(wire);
             boxGeo.dispose();
@@ -486,24 +513,28 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
       }
     }
 
-    const matCache = new Map<number, THREE.MeshPhysicalMaterial>();
+    const matCache = new Map<string, THREE.MeshPhysicalMaterial>();
     let minAtomY = -2.2;
     for (const item of seen.values()) {
-      if (item.yFrac > slice + 0.01) continue;
+      if (item.yFrac > effectiveSlice + 0.01) continue;
       minAtomY = Math.min(minAtomY, item.pos.y - item.radius);
-      let mat = matCache.get(item.color);
+      const matKey = `${item.color}_${item.faded ? 'fade' : 'solid'}`;
+      let mat = matCache.get(matKey);
       if (!mat) {
         mat = new THREE.MeshPhysicalMaterial({
-          color: item.color,
-          roughness: 0.25,
-          clearcoat: 0.48
+          color: item.faded ? 0xa39d93 : item.color,
+          roughness: item.faded ? 0.55 : 0.25,
+          clearcoat: item.faded ? 0.1 : 0.48,
+          transparent: item.faded,
+          opacity: item.faded ? 0.24 : 1,
+          depthWrite: !item.faded
         });
-        matCache.set(item.color, mat);
+        matCache.set(matKey, mat);
       }
       const m = new THREE.Mesh(shared.sphere, mat);
       m.position.copy(item.pos);
       m.scale.setScalar(item.radius);
-      m.castShadow = true;
+      m.castShadow = !item.faded;
       grp.add(m);
     }
 
@@ -512,16 +543,23 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
       floorGroupRef.current.position.y = Math.min(-2.8, minAtomY - 0.85);
     }
 
-    // Render internal bonds in BOTH single unit cell AND 2x2x2 supercell (crucial for Diamond covalent network!)
+    // Render internal bonds in BOTH single unit cell AND 2x2x2 supercell (highlighting the C10 cage when active)
     if (unitData.bonds.length > 0) {
       const bondMat = new THREE.MeshStandardMaterial({
-        color: 0x6b665e,
-        roughness: 0.45,
+        color: cageActive ? 0xc84324 : 0x6b665e,
+        roughness: 0.4,
         transparent: true,
-        opacity: Math.max(0.18, 1 - explode * 0.7)
+        opacity: cageActive ? 0.94 : Math.max(0.18, 1 - effectiveExplode * 0.7)
+      });
+      const fadedBondMat = new THREE.MeshStandardMaterial({
+        color: 0xa39d93,
+        roughness: 0.55,
+        transparent: true,
+        opacity: 0.16,
+        depthWrite: false
       });
       const seenBonds = new Set<string>();
-      const bondScaleR = supercell ? 0.72 : 1;
+      const bondScaleR = effectiveSupercell ? 0.72 : 1;
 
       for (const rx of repeats) {
         for (const ry of repeats) {
@@ -538,22 +576,25 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
               const itemA = seen.get(kA);
               const itemB = seen.get(kB);
               if (!itemA || !itemB) continue;
-              if (itemA.yFrac > slice + 0.01 || itemB.yFrac > slice + 0.01) continue;
+              if (itemA.yFrac > effectiveSlice + 0.01 || itemB.yFrac > effectiveSlice + 0.01) continue;
 
               const dir = new THREE.Vector3().subVectors(itemB.pos, itemA.pos);
               const len = dir.length();
               if (len < 0.01) continue;
-              const cyl = new THREE.Mesh(shared.cylinder, bondMat);
+              const pairKey = i < j ? `${i}-${j}` : `${j}-${i}`;
+              const isCageBond = !cageActive || ADAMANTANE_BOND_SET.has(pairKey);
+              const cyl = new THREE.Mesh(shared.cylinder, isCageBond ? bondMat : fadedBondMat);
               cyl.position.copy(itemA.pos).addScaledVector(dir, 0.5);
               cyl.quaternion.setFromUnitVectors(up, dir.normalize());
-              cyl.scale.set(bondScaleR, len, bondScaleR);
+              const radiusScale = cageActive && isCageBond ? 1.25 : bondScaleR;
+              cyl.scale.set(radiusScale, len, radiusScale);
               grp.add(cyl);
             }
           }
         }
       }
     }
-  }, [crystal.id, unitData, explode, slice, supercell, showBox]);
+  }, [crystal.id, unitData, effectiveExplode, effectiveSlice, effectiveSupercell, showBox, cageActive]);
 
   const crystalLabels: Record<CrystalId, string> = {
     nacl: strings.crystalNacl,
@@ -578,6 +619,27 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
           </div>
 
           <div className="stage-float-tr" role="toolbar">
+            {crystal.id === 'diamond' && (
+              <button
+                type="button"
+                className={`hud-btn ${cageActive ? 'is-active' : ''}`}
+                aria-pressed={cageActive}
+                onClick={() => {
+                  if (!showAdamantane) {
+                    savedLatticeRef.current = { explode, slice, supercell };
+                    setShowAdamantane(true);
+                  } else {
+                    setShowAdamantane(false);
+                    setExplode(savedLatticeRef.current.explode);
+                    setSlice(savedLatticeRef.current.slice);
+                    setSupercell(savedLatticeRef.current.supercell);
+                  }
+                }}
+              >
+                <Hexagon size={14} aria-hidden="true" />
+                <span>{locale === 'vi' ? 'Khung adamantan' : 'Adamantane cage'}</span>
+              </button>
+            )}
             <button
               type="button"
               className={`hud-btn ${showBox ? 'is-active' : ''}`}
@@ -589,8 +651,9 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
             </button>
             <button
               type="button"
-              className={`hud-btn ${supercell ? 'is-active' : ''}`}
-              aria-pressed={supercell}
+              className={`hud-btn ${effectiveSupercell ? 'is-active' : ''}`}
+              aria-pressed={effectiveSupercell}
+              disabled={cageActive}
               onClick={() => setSupercell((v) => !v)}
             >
               <Grid2x2 size={14} aria-hidden="true" />
@@ -617,6 +680,18 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
           </div>
 
           {overlay}
+          {contextLost && (
+            <div className="webgl-recovery-banner" role="alert">
+              <p className="body-copy-sm">
+                {locale === 'vi'
+                  ? 'Ngữ cảnh đồ họa 3D tạm gián đoạn. Tinh thể đang chọn vẫn được giữ nguyên.'
+                  : '3D graphics context was interrupted. Your selected crystal lattice is preserved.'}
+              </p>
+              <button type="button" className="btn-vermilion" onClick={() => window.location.reload()}>
+                {locale === 'vi' ? 'Khởi động lại 3D' : 'Restore 3D'}
+              </button>
+            </div>
+          )}
           <div className="canvas-whisper">{crystalLabels[crystal.id]}</div>
         </div>
 
@@ -629,6 +704,7 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
                 className={`segment-btn ${c.id === crystal.id ? 'is-active' : ''}`}
                 onClick={() => {
                   setCrystalId(c.id);
+                  if (c.id !== 'diamond') setShowAdamantane(false);
                   setExplode(0);
                   setSlice(1);
                 }}
@@ -645,10 +721,11 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
                 type="range"
                 min={0}
                 max={100}
-                value={Math.round(explode * 100)}
+                disabled={cageActive}
+                value={Math.round(effectiveExplode * 100)}
                 onChange={(e) => setExplode(Number(e.target.value) / 100)}
               />
-              <span className="mono-figure">{Math.round(explode * 100)}%</span>
+              <span className="mono-figure">{Math.round(effectiveExplode * 100)}%</span>
             </label>
             <label className="inline-slider">
               <span>{strings.sliceLabel}</span>
@@ -656,10 +733,11 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
                 type="range"
                 min={0}
                 max={100}
-                value={Math.round(slice * 100)}
+                disabled={cageActive}
+                value={Math.round(effectiveSlice * 100)}
                 onChange={(e) => setSlice(Number(e.target.value) / 100)}
               />
-              <span className="mono-figure">{Math.round(slice * 100)}%</span>
+              <span className="mono-figure">{Math.round(effectiveSlice * 100)}%</span>
             </label>
           </div>
         </div>
@@ -675,6 +753,23 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
           <section className="monograph-section">
             <h2 className="section-heading">{crystalLabels[crystal.id]}</h2>
             <p className="body-copy">{crystal.note[locale]}</p>
+            {cageActive && (
+              <div className="cage-callout" role="note">
+                <div className="cage-callout-head">
+                  <strong className="mono-figure">C₁₀H₁₆</strong>
+                  <span className="provenance-tag">
+                    {ADAMANTANE_CAGE.degreeThreeCount} CH + {ADAMANTANE_CAGE.degreeTwoCount} CH₂ ·{' '}
+                    {ADAMANTANE_CAGE.carbonIndices.length} C / {ADAMANTANE_CAGE.bonds.length}{' '}
+                    C<span className="glyph-bond-line" aria-hidden="true" />C
+                  </span>
+                </div>
+                <p className="body-copy-sm">
+                  {locale === 'vi'
+                    ? 'Khung 10 nguyên tử carbon trong mạng kim cương tạo thành adamantan khi 16 liên kết còn trống được bão hòa bằng H (khung carbon trích từ ô mạng Z = 8 C).'
+                    : 'This ten-carbon diamond skeleton becomes adamantane when its sixteen open valences are capped with hydrogen (fragment isolated inside the Z = 8 C conventional cell).'}
+                </p>
+              </div>
+            )}
           </section>
 
           <section className="monograph-section">

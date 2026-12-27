@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import './styles/tokens.css';
@@ -10,3 +11,27 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
     <App />
   </React.StrictMode>
 );
+
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker
+      .register('/sw.js')
+      .then((reg) => {
+        if (reg.active) {
+          window.dispatchEvent(new Event('stereon:offline-ready'));
+        }
+        reg.addEventListener('updatefound', () => {
+          const worker = reg.installing;
+          if (!worker) return;
+          worker.addEventListener('statechange', () => {
+            if (worker.state === 'activated') {
+              window.dispatchEvent(new Event('stereon:offline-ready'));
+            }
+          });
+        });
+      })
+      .catch(() => {
+        // Offline caching is a progressive enhancement; ignore registration failures
+      });
+  });
+}

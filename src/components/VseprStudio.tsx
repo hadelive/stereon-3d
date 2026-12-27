@@ -4,6 +4,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { ArrowUpRight, Compass, Minus, Orbit, Plus, RefreshCw, RotateCcw } from 'lucide-react';
 import { Locale, UiStrings } from '../i18n';
 import { isValidVseprConfig, solveVsepr } from '../chemistry/vsepr';
+import { attachWebglContextLifecycle } from './webglLifecycle';
 
 interface RealPreset {
   name: string;
@@ -84,6 +85,8 @@ interface VseprStudioProps {
   strings: UiStrings;
   presentMode: boolean;
   drawingActive?: boolean;
+  initialConfig?: { single: number; double: number; lone: number };
+  onStateChange?: (cfg: { single: number; double: number; lone: number }) => void;
   onViewportChange?: () => void;
   overlay?: React.ReactNode;
 }
@@ -93,12 +96,18 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
   strings,
   presentMode,
   drawingActive = false,
+  initialConfig,
+  onStateChange,
   onViewportChange,
   overlay
 }) => {
-  const [singleCount, setSingleCount] = useState<number>(3);
-  const [doubleCount, setDoubleCount] = useState<number>(0);
-  const [loneCount, setLoneCount] = useState<number>(1);
+  const [singleCount, setSingleCount] = useState<number>(initialConfig?.single ?? 3);
+  const [doubleCount, setDoubleCount] = useState<number>(initialConfig?.double ?? 0);
+  const [loneCount, setLoneCount] = useState<number>(initialConfig?.lone ?? 1);
+
+  useEffect(() => {
+    onStateChange?.({ single: singleCount, double: doubleCount, lone: loneCount });
+  }, [singleCount, doubleCount, loneCount, onStateChange]);
   const [showLonePairs, setShowLonePairs] = useState<boolean>(true);
   const [showAngles, setShowAngles] = useState<boolean>(true);
   const [showDipole, setShowDipole] = useState<boolean>(true);
@@ -125,6 +134,8 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
   drawingActiveRef.current = drawingActive;
   const onViewportChangeRef = useRef(onViewportChange);
   onViewportChangeRef.current = onViewportChange;
+  const contextLostRef = useRef<boolean>(false);
+  const [contextLost, setContextLost] = useState<boolean>(false);
 
   const targetRef = useRef({
     bondDirs: solved.bondDirs.map((d) => new THREE.Vector3(...d).normalize()),
@@ -168,6 +179,16 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.06;
     container.appendChild(renderer.domElement);
+    const detachWebglLifecycle = attachWebglContextLifecycle(renderer.domElement, {
+      onLost: () => {
+        contextLostRef.current = true;
+        setContextLost(true);
+      },
+      onRestored: () => {
+        contextLostRef.current = false;
+        setContextLost(false);
+      }
+    });
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
@@ -324,7 +345,12 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
     let raf = 0;
     const animate = () => {
       raf = requestAnimationFrame(animate);
+      if (contextLostRef.current) return;
       const tgt = targetRef.current;
+      const prefersReduced =
+        typeof window !== 'undefined' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const relaxAlpha = prefersReduced ? 1 : 0.16;
 
       for (let i = 0; i < bondSlots.length; i++) {
         const slot = bondSlots[i];
@@ -340,7 +366,7 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
           slot.curDir.copy(want);
           slot.active = true;
         } else {
-          slerpDirection(slot.curDir, want, 0.16);
+          slerpDirection(slot.curDir, want, relaxAlpha);
         }
 
         const isDouble = (tgt.bondOrders[i] ?? 1) === 2;
@@ -392,7 +418,7 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
           slot.curDir.copy(want);
           slot.active = true;
         } else {
-          slerpDirection(slot.curDir, want, 0.16);
+          slerpDirection(slot.curDir, want, relaxAlpha);
         }
         if (!vis) continue;
 
@@ -480,6 +506,7 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
 
     return () => {
       cancelAnimationFrame(raf);
+      detachWebglLifecycle();
       controls.removeEventListener('start', onControlsStart);
       ro.disconnect();
       controls.dispose();
@@ -598,6 +625,18 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
           </div>
 
           {overlay}
+          {contextLost && (
+            <div className="webgl-recovery-banner" role="alert">
+              <p className="body-copy-sm">
+                {locale === 'vi'
+                  ? 'Ngữ cảnh đồ họa 3D tạm gián đoạn. Cấu trúc VSEPR hiện tại vẫn được giữ nguyên.'
+                  : '3D graphics context was interrupted. Your VSEPR geometry is preserved.'}
+              </p>
+              <button type="button" className="btn-vermilion" onClick={() => window.location.reload()}>
+                {locale === 'vi' ? 'Khởi động lại 3D' : 'Restore 3D'}
+              </button>
+            </div>
+          )}
           <div className="canvas-whisper">
             {locale === 'vi'
               ? 'Thêm hoặc bớt liên kết và cặp e tự do bên phải để xem góc liên kết tự đẩy trong 3D'

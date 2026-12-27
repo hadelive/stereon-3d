@@ -1,9 +1,11 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { ReactionMechanism, Vec3 } from '../chemistry/types';
-import { getReactionElementStyle } from '../chemistry/elements';
+import { getElementStyle } from '../chemistry/elements';
 import { angleDeg, distance3 } from '../chemistry/math';
+import { attachWebglContextLifecycle } from './webglLifecycle';
+import type { Locale } from '../i18n';
 import {
   buildDragAxis,
   DragOutcome,
@@ -25,6 +27,7 @@ export interface Sn2DragBinding {
 
 interface MoleculeViewer3DProps {
   reaction: ReactionMechanism;
+  locale?: Locale;
   t: number;
   showOrbitals: boolean;
   showLabels: boolean;
@@ -119,7 +122,7 @@ function computeProjectedCameraPose(
   for (const st of sampleTs) {
     for (const atom of reaction.atoms) {
       const ap = atom.pos(st);
-      const rad = getReactionElementStyle(atom.element).radius + 0.18;
+      const rad = getElementStyle(atom.element).radius + 0.18;
       minY = Math.min(minY, ap[1] - rad);
       rel.set(ap[0] - tVec.x, ap[1] - tVec.y, ap[2] - tVec.z);
       const rCoord = rel.dot(camRight);
@@ -253,6 +256,7 @@ function setAttr(el: Element, name: string, val: string | number) {
 
 export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
   reaction,
+  locale = 'vi',
   t,
   showOrbitals,
   showLabels,
@@ -393,6 +397,8 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
   const dragStateRef = useRef<ReactionDragState>({ phase: 'idle' });
   const dragCancelRef = useRef<(() => void) | null>(null);
   const lastEndOnRef = useRef<boolean>(false);
+  const contextLostRef = useRef<boolean>(false);
+  const [contextLost, setContextLost] = useState<boolean>(false);
 
   const cacheRef = useRef<{
     reactionId: string;
@@ -479,6 +485,18 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.05;
     container.appendChild(renderer.domElement);
+
+    const detachWebglLifecycle = attachWebglContextLifecycle(renderer.domElement, {
+      onLost: () => {
+        contextLostRef.current = true;
+        setContextLost(true);
+        dragCancelRef.current?.();
+      },
+      onRestored: () => {
+        contextLostRef.current = false;
+        setContextLost(false);
+      }
+    });
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
@@ -945,6 +963,7 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
 
     const animate = () => {
       rafId = requestAnimationFrame(animate);
+      if (contextLostRef.current) return;
 
       const isDraggingReaction = dragStateRef.current.phase !== 'idle';
       const isDrawing = stateRef.current.drawingActive;
@@ -998,7 +1017,7 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
           halo.visible = true;
           halo.position.copy(pos);
           halo.quaternion.copy(camera.quaternion);
-          halo.scale.setScalar(getReactionElementStyle(atomSpec.element).radius + 0.16);
+          halo.scale.setScalar(getElementStyle(atomSpec.element).radius + 0.16);
         } else {
           halo.visible = false;
         }
@@ -1370,6 +1389,7 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
 
     return () => {
       cancelAnimationFrame(rafId);
+      detachWebglLifecycle();
       endActiveDrag(true);
       controls.removeEventListener('start', onControlsStart);
       renderer.domElement.removeEventListener('pointerdown', onCapturePointerDown, { capture: true });
@@ -1477,7 +1497,7 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
     const vdwMatCache = new Map<string, THREE.MeshPhysicalMaterial>();
 
     for (const atom of reaction.atoms) {
-      const style = getReactionElementStyle(atom.element);
+      const style = getElementStyle(atom.element);
       let mat = atomMatCache.get(style.symbol);
       if (!mat) {
         mat = new THREE.MeshPhysicalMaterial({
@@ -1512,8 +1532,9 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
         vdwMatCache.set(style.symbol, vdwMat);
       }
       const vdwMesh = new THREE.Mesh(geo.vdwSphere, vdwMat);
-      // True physical van der Waals radius matching stated r(vdW) in AtomInspectorChip
-      vdwMesh.scale.setScalar(style.vdwRadius);
+      // True physical van der Waals radius (never renders a fabricated shell when uncalibrated)
+      vdwMesh.scale.setScalar(style.vdwRadius ?? 0.001);
+      vdwMesh.userData.hasVdw = style.vdwRadius !== null;
       vdwMesh.visible = false;
       vdwGroup.add(vdwMesh);
       vdwMeshes.set(atom.id, vdwMesh);
@@ -1564,8 +1585,8 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
       const atomB = reaction.atoms.find((a) => a.id === bond.to);
       if (!atomA || !atomB) continue;
 
-      const colorA = getReactionElementStyle(atomA.element).color;
-      const colorB = getReactionElementStyle(atomB.element).color;
+      const colorA = getElementStyle(atomA.element).color;
+      const colorB = getElementStyle(atomB.element).color;
 
       const matA1 = getSolidBondMat(colorA);
       const matB1 = getSolidBondMat(colorB);
@@ -1824,7 +1845,7 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
       }
       if (vdw && v) {
         vdw.position.copy(v);
-        vdw.visible = showVdw;
+        vdw.visible = showVdw && Boolean(vdw.userData.hasVdw);
       }
     }
 
@@ -2128,6 +2149,23 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
           <span className="scale-bar-label" ref={scaleBarLabelRef}>
             1.0 Å
           </span>
+        </div>
+      )}
+
+      {contextLost && (
+        <div className="webgl-recovery-banner" role="alert">
+          <p className="body-copy-sm">
+            {locale === 'vi'
+              ? 'Ngữ cảnh đồ họa 3D tạm gián đoạn. Bài giảng và tiến trình của bạn vẫn được giữ nguyên.'
+              : '3D graphics context was interrupted. Your active lesson and reaction progress are preserved.'}
+          </p>
+          <button
+            type="button"
+            className="btn-vermilion"
+            onClick={() => window.location.reload()}
+          >
+            {locale === 'vi' ? 'Khởi động lại 3D' : 'Restore 3D'}
+          </button>
         </div>
       )}
     </div>

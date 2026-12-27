@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main, 'feat/**']
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - name: Check initial JS gzip bundle budget (<= 250 KB)
+        run: |
+          node -e '
+            const fs = require("fs");
+            const zlib = require("zlib");
+            const files = fs.readdirSync("dist/assets").filter((f) => /^(index|react|three)-.*\.js$/.test(f));
+            let total = 0;
+            for (const f of files) {
+              const gz = zlib.gzipSync(fs.readFileSync("dist/assets/" + f)).length;
+              console.log(f, (gz / 1024).toFixed(1), "KB gzip");
+              total += gz;
+            }
+            console.log("Initial JS total:", (total / 1024).toFixed(1), "KB gzip");
+            if (total > 250 * 1024) process.exit(1);
+          '

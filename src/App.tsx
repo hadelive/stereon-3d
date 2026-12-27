@@ -1,7 +1,9 @@
-import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
   Eye,
   Layers,
+  Link2,
   Maximize2,
   Minimize2,
   Orbit,
@@ -24,6 +26,8 @@ import {
   parseMultiFrameXyzTrajectory,
   SAMPLE_HCN_HNC_XYZ
 } from './chemistry/ircTrajectory';
+import { MAX_STRUCTURE_FILE_BYTES } from './chemistry/parsers';
+import { dihedralDeg } from './chemistry/math';
 import { ReactionMechanism } from './chemistry/types';
 import { CameraPreset, MoleculeViewer3D, Sn2DragBinding } from './components/MoleculeViewer3D';
 import { DragOutcome } from './components/reactionDrag';
@@ -34,7 +38,14 @@ import { AtomInspectorChip } from './components/AtomInspectorChip';
 import { Mechanism2DCard } from './components/Mechanism2DCard';
 import { AnnotationOverlay } from './components/AnnotationOverlay';
 import { StudioErrorBoundary } from './components/StudioErrorBoundary';
+import type { CrystalId } from './components/CrystalStudio';
 import { Locale, REACTION_TRANSLATIONS, ReactionLocaleText, UI_STRINGS } from './i18n';
+import { ENGLISH_REACTION_DETAILS } from './i18n/reactionDetails';
+import {
+  parseLessonStateFromSearch,
+  serializeLessonStateToSearch,
+  StudioMode
+} from './lessonState';
 
 const VseprStudio = lazy(() =>
   import('./components/VseprStudio').then((m) => ({ default: m.VseprStudio }))
@@ -46,48 +57,14 @@ const MoleculeExplorer = lazy(() =>
   import('./components/MoleculeExplorer').then((m) => ({ default: m.MoleculeExplorer }))
 );
 
-type StudioMode = 'reactions' | 'vsepr' | 'crystals' | 'explore';
-
-function readInitialUrlState(): {
-  mode: StudioMode;
-  rxnId: string;
-  lang: Locale;
-  present: boolean;
-  sn2: Sn2Recipe;
-} {
-  const params = new URLSearchParams(window.location.search);
-  const modeParam = params.get('mode');
-  const mode: StudioMode =
-    modeParam === 'vsepr' || modeParam === 'crystals' || modeParam === 'explore'
-      ? modeParam
-      : 'reactions';
-  const rxnParam = params.get('rxn');
-  const rxnId = rxnParam === 'irc' ? 'irc' : getReactionById(rxnParam ?? REACTIONS[0].id).id;
-  const langParam = params.get('lang');
-  const lang: Locale = langParam === 'en' ? 'en' : 'vi';
-  const present = params.get('view') === 'present';
-
-  const subP = params.get('sub');
-  const lgP = params.get('lg');
-  const nuP = params.get('nu');
-  const substrate: Sn2SubstrateId =
-    subP === 'methyl' || subP === 'ethyl' || subP === 'secbutyl' || subP === 'tbutyl'
-      ? subP
-      : 'secbutyl';
-  const leaving: Sn2LeavingId = lgP === 'Cl' || lgP === 'Br' || lgP === 'I' ? lgP : 'Br';
-  const nucleophile: Sn2NucleophileId =
-    nuP === 'OH' || nuP === 'CN' || nuP === 'SH' || nuP === 'I' ? nuP : 'OH';
-
-  return { mode, rxnId, lang, present, sn2: { substrate, leaving, nucleophile } };
-}
-
 const DEFAULT_IRC_MECHANISM = parseMultiFrameXyzTrajectory(
   SAMPLE_HCN_HNC_XYZ,
-  'HCN ⇌ HNC (Minh hoạ)'
+  'HCN ⇌ HNC (Minh hoạ)',
+  { origin: 'illustrated' }
 );
 
 export const App: React.FC = () => {
-  const initial = readInitialUrlState();
+  const initial = useMemo(() => parseLessonStateFromSearch(window.location.search), []);
   const [studioMode, setStudioMode] = useState<StudioMode>(initial.mode);
   const [locale, setLocale] = useState<Locale>(initial.lang);
   const [presentMode, setPresentMode] = useState<boolean>(initial.present);
@@ -100,22 +77,44 @@ export const App: React.FC = () => {
   const [reactionId, setReactionId] = useState<string>(initial.rxnId);
   const [sn2Recipe, setSn2Recipe] = useState<Sn2Recipe>(initial.sn2);
   const [ircReaction, setIrcReaction] = useState<ReactionMechanism>(DEFAULT_IRC_MECHANISM);
+  const [ircIsLocalUpload, setIrcIsLocalUpload] = useState<boolean>(false);
   const [ircError, setIrcError] = useState<string | null>(null);
+  const [isIrcDragOver, setIsIrcDragOver] = useState<boolean>(false);
   const ircInputRef = useRef<HTMLInputElement | null>(null);
+  const ircReqIdRef = useRef<number>(0);
 
-  const [t, setT] = useState<number>(initial.rxnId === 'sn2-walden' ? 0 : 0.18);
+  const [t, setT] = useState<number>(initial.t);
   const [playing, setPlaying] = useState<boolean>(false);
   const [undoT, setUndoT] = useState<number | null>(null);
   const [hasDraggedSn2, setHasDraggedSn2] = useState<boolean>(false);
   const [sn2EndOn, setSn2EndOn] = useState<boolean>(false);
   const [blockedRecoilNotice, setBlockedRecoilNotice] = useState<boolean>(false);
-  const [showOrbitals, setShowOrbitals] = useState<boolean>(true);
-  const [showLabels, setShowLabels] = useState<boolean>(true);
-  const [showRulers, setShowRulers] = useState<boolean>(true);
-  const [showVdw, setShowVdw] = useState<boolean>(initial.sn2.substrate === 'tbutyl');
-  const [cameraPreset, setCameraPreset] = useState<CameraPreset>('default');
+  const [showOrbitals, setShowOrbitals] = useState<boolean>(initial.orbitals);
+  const [showLabels, setShowLabels] = useState<boolean>(initial.labels);
+  const [showRulers, setShowRulers] = useState<boolean>(initial.rulers);
+  const [showVdw, setShowVdw] = useState<boolean>(initial.vdw);
+  const [cameraPreset, setCameraPreset] = useState<CameraPreset>(initial.cam);
   const [selectedAtomId, setSelectedAtomId] = useState<string | null>(null);
   const [resetSignal, setResetSignal] = useState<number>(0);
+
+  // Shareable state across non-reaction studios + clipboard feedback + offline badge
+  const [vseprState, setVseprState] = useState(initial.vsepr);
+  const [crystalState, setCrystalState] = useState<{ crystalId: CrystalId; showAdamantane: boolean }>({
+    crystalId: initial.crystal,
+    showAdamantane: initial.cage
+  });
+  const [exploreShareState, setExploreShareState] = useState<{
+    cid: number | null;
+    bundled: string | null;
+    isLocalFile: boolean;
+  }>({
+    cid: initial.exploreCid,
+    bundled: initial.exploreBundled,
+    isLocalFile: false
+  });
+  const [shareToast, setShareToast] = useState<{ text: string; copied: boolean } | null>(null);
+  const shareTimerRef = useRef<number>(0);
+  const [offlineReady, setOfflineReady] = useState<boolean>(false);
 
   const strings = UI_STRINGS[locale];
   const isIrcMode = reactionId === 'irc';
@@ -139,12 +138,18 @@ export const App: React.FC = () => {
     document.documentElement.lang = locale;
   }, [locale]);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    const onOfflineReady = () => setOfflineReady(true);
+    window.addEventListener('stereon:offline-ready', onOfflineReady);
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && navigator.serviceWorker.controller) {
+      setOfflineReady(true);
+    }
+    return () => {
+      window.removeEventListener('stereon:offline-ready', onOfflineReady);
       window.clearTimeout(inkNoticeTimerRef.current);
-    },
-    []
-  );
+      window.clearTimeout(shareTimerRef.current);
+    };
+  }, []);
 
   const reaction = useMemo(() => {
     if (isIrcMode) return ircReaction;
@@ -153,6 +158,7 @@ export const App: React.FC = () => {
   }, [isIrcMode, ircReaction, baseReaction, sn2Recipe]);
 
   const baseLocalized = REACTION_TRANSLATIONS[baseReaction.id]?.[locale];
+  const englishExtras = locale === 'en' ? ENGLISH_REACTION_DETAILS[baseReaction.id] : undefined;
   const localized: ReactionLocaleText = isIrcMode
     ? {
         shortTitle: ircReaction.shortTitle,
@@ -171,39 +177,95 @@ export const App: React.FC = () => {
       }
     : isSn2Active
       ? getSn2LocalizedCopy(sn2Recipe, locale)
-      : baseLocalized;
+      : englishExtras
+        ? { ...baseLocalized, ...englishExtras }
+        : baseLocalized;
 
   const displayEquation = localized.equation ?? reaction.equation;
 
+  const presenterDihedral = useMemo(() => {
+    if (!presentMode) return null;
+    const dReadout = reaction.readouts.find((r) => r.kind === 'dihedral' && r.atomIds.length === 4);
+    if (!dReadout) return null;
+    const pts = dReadout.atomIds.map((id) => reaction.atoms.find((a) => a.id === id)?.pos(t));
+    if (pts.some((p) => !p)) return null;
+    const deg = dihedralDeg(pts[0]!, pts[1]!, pts[2]!, pts[3]!);
+    return `${dReadout.shortLabel ?? dReadout.label} = ${deg.toFixed(1)}°`;
+  }, [presentMode, reaction, t]);
+
   const tweenRafRef = useRef<number>(0);
 
-  // Sync shareable URL state (including SN2 recipe)
+  const currentSearch = useMemo(
+    () =>
+      serializeLessonStateToSearch({
+        mode: studioMode,
+        lang: locale,
+        present: presentMode,
+        rxnId: isIrcMode ? 'irc' : baseReaction.id,
+        sn2: sn2Recipe,
+        t,
+        cam: cameraPreset,
+        vdw: showVdw,
+        labels: showLabels,
+        rulers: showRulers,
+        orbitals: showOrbitals,
+        vsepr: vseprState,
+        crystal: crystalState.crystalId,
+        cage: crystalState.showAdamantane,
+        exploreCid: exploreShareState.cid,
+        exploreBundled: exploreShareState.bundled
+      }),
+    [
+      studioMode,
+      locale,
+      presentMode,
+      isIrcMode,
+      baseReaction.id,
+      sn2Recipe,
+      t,
+      cameraPreset,
+      showVdw,
+      showLabels,
+      showRulers,
+      showOrbitals,
+      vseprState,
+      crystalState,
+      exploreShareState
+    ]
+  );
+
+  // Sync shareable lesson URL gently (debounced so 60fps playback/drag never thrashes history API)
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    params.set('mode', studioMode);
-    params.set('lang', locale);
-    if (studioMode === 'reactions') {
-      params.set('rxn', isIrcMode ? 'irc' : baseReaction.id);
-      if (!isIrcMode && baseReaction.id === 'sn2-walden') {
-        params.set('sub', sn2Recipe.substrate);
-        params.set('lg', sn2Recipe.leaving);
-        params.set('nu', sn2Recipe.nucleophile);
-      } else {
-        params.delete('sub');
-        params.delete('lg');
-        params.delete('nu');
+    const timer = window.setTimeout(() => {
+      const nextUrl = `${window.location.pathname}${currentSearch}`;
+      if (window.location.search !== currentSearch) {
+        window.history.replaceState(null, '', nextUrl);
       }
-    } else {
-      params.delete('rxn');
-      params.delete('sub');
-      params.delete('lg');
-      params.delete('nu');
+    }, playing ? 300 : 120);
+    return () => window.clearTimeout(timer);
+  }, [currentSearch, playing]);
+
+  const isLocalUnshareable =
+    (studioMode === 'reactions' && isIrcMode && ircIsLocalUpload) ||
+    (studioMode === 'explore' && exploreShareState.isLocalFile);
+
+  const handleCopyLessonLink = async () => {
+    window.clearTimeout(shareTimerRef.current);
+    if (isLocalUnshareable) {
+      setShareToast({ text: strings.localFileNotShareable, copied: false });
+      shareTimerRef.current = window.setTimeout(() => setShareToast(null), 3200);
+      return;
     }
-    if (presentMode) params.set('view', 'present');
-    else params.delete('view');
-    const nextUrl = `${window.location.pathname}?${params.toString()}`;
-    window.history.replaceState(null, '', nextUrl);
-  }, [studioMode, locale, isIrcMode, baseReaction.id, presentMode, sn2Recipe]);
+    const shareUrl = `${window.location.origin}${window.location.pathname}${currentSearch}`;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setShareToast({ text: strings.lessonLinkCopied, copied: true });
+    } catch {
+      window.history.replaceState(null, '', `${window.location.pathname}${currentSearch}`);
+      setShareToast({ text: strings.lessonLinkCopied, copied: true });
+    }
+    shareTimerRef.current = window.setTimeout(() => setShareToast(null), 2400);
+  };
 
   // Classroom keyboard shortcut: F toggles Classroom Presenter Mode
   useEffect(() => {
@@ -308,21 +370,60 @@ export const App: React.FC = () => {
     });
   };
 
-  const handleIrcFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const loadIrcTrajectoryText = useCallback(
+    (text: string, title: string, isLocal = true) => {
+      setIrcError(null);
+      try {
+        const parsed = parseMultiFrameXyzTrajectory(text, title, {
+          origin: isLocal ? 'imported' : 'illustrated'
+        });
+        setIrcReaction(parsed);
+        setIrcIsLocalUpload(isLocal);
+        setStudioMode('reactions');
+        setReactionId('irc');
+        setPlaying(false);
+        setSelectedAtomId(null);
+        setCameraPreset('default');
+        setT(0.15);
+      } catch (err) {
+        setIrcError(
+          err instanceof Error
+            ? err.message
+            : locale === 'vi'
+              ? 'Không đọc được file quỹ đạo .xyz.'
+              : 'Failed to parse multi-frame .xyz trajectory.'
+        );
+      }
+    },
+    [locale]
+  );
+
+  const loadIrcFile = async (file: File) => {
+    if (!file.name.toLowerCase().endsWith('.xyz')) {
+      setIrcError(
+        locale === 'vi'
+          ? 'Quỹ đạo phản ứng chỉ hỗ trợ tệp đa khung .xyz.'
+          : 'Reaction trajectories support multi-frame .xyz files only.'
+      );
+      return;
+    }
+    if (file.size > MAX_STRUCTURE_FILE_BYTES) {
+      setIrcError(
+        locale === 'vi'
+          ? 'Tệp .xyz vượt quá giới hạn 2 MB.'
+          : '.xyz trajectory exceeds the 2 MB browser limit.'
+      );
+      return;
+    }
+    const reqId = ++ircReqIdRef.current;
     setIrcError(null);
     try {
       const text = await file.text();
+      if (reqId !== ircReqIdRef.current) return;
       const title = file.name.replace(/\.xyz$/i, '');
-      const parsed = parseMultiFrameXyzTrajectory(text, title);
-      setIrcReaction(parsed);
-      setReactionId('irc');
-      setPlaying(false);
-      setSelectedAtomId(null);
-      setCameraPreset('default');
-      setT(0.15);
+      loadIrcTrajectoryText(text, title, true);
     } catch (err) {
+      if (reqId !== ircReqIdRef.current) return;
       setIrcError(
         err instanceof Error
           ? err.message
@@ -330,9 +431,14 @@ export const App: React.FC = () => {
             ? 'Không đọc được file quỹ đạo .xyz.'
             : 'Failed to parse multi-frame .xyz trajectory.'
       );
-    } finally {
-      e.target.value = '';
     }
+  };
+
+  const handleIrcFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await loadIrcFile(file);
   };
 
   const handleScrub = (nextT: number) => {
@@ -463,6 +569,27 @@ export const App: React.FC = () => {
         </div>
 
         <div className="masthead-actions">
+          {offlineReady && (
+            <span className="offline-pill" title={strings.offlineReady}>
+              {strings.offlineReady}
+            </span>
+          )}
+
+          <button
+            type="button"
+            className={`hud-btn ${shareToast?.copied ? 'is-active' : ''}`}
+            aria-label={strings.copyLessonLink}
+            title={isLocalUnshareable ? strings.localFileNotShareable : strings.copyLessonLink}
+            onClick={() => void handleCopyLessonLink()}
+          >
+            {shareToast?.copied ? (
+              <Check size={14} aria-hidden="true" />
+            ) : (
+              <Link2 size={14} aria-hidden="true" />
+            )}
+            <span className="share-btn-label">{strings.copyLessonLink}</span>
+          </button>
+
           <div className="lang-switch" role="group" aria-label="Language">
             {(['vi', 'en'] as Locale[]).map((code) => (
               <button
@@ -512,13 +639,49 @@ export const App: React.FC = () => {
         </div>
       </header>
 
+      {shareToast && (
+        <div className="share-toast" role="status" aria-live="polite">
+          {shareToast.text}
+        </div>
+      )}
+
       <StudioErrorBoundary locale={locale} resetKey={`${studioMode}-${reaction.id}`}>
         {studioMode === 'reactions' && (
           <main className={`studio-layout ${presentMode ? 'is-presenting' : ''}`}>
             <section className="studio-stage" aria-label={strings.studioReactions}>
-              <div className="viewport-canvas-region">
+              <div
+                className={`viewport-canvas-region ${isIrcDragOver ? 'is-drop-active' : ''}`}
+                onDragOver={(e) => {
+                  if (e.dataTransfer.types.includes('Files')) {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'copy';
+                    if (!isIrcDragOver) setIsIrcDragOver(true);
+                  }
+                }}
+                onDragLeave={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                    setIsIrcDragOver(false);
+                  }
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setIsIrcDragOver(false);
+                  const file = e.dataTransfer.files?.[0];
+                  if (file) void loadIrcFile(file);
+                }}
+              >
+                {isIrcDragOver && (
+                  <div className="drop-zone-overlay" role="status">
+                    <span>
+                      {locale === 'vi'
+                        ? 'Thả tệp quỹ đạo đa khung .xyz vào đây'
+                        : 'Drop multi-frame .xyz trajectory file here'}
+                    </span>
+                  </div>
+                )}
                 <MoleculeViewer3D
                   reaction={reaction}
+                  locale={locale}
                   t={t}
                   showOrbitals={!isIrcMode && showOrbitals}
                   showLabels={showLabels}
@@ -564,6 +727,11 @@ export const App: React.FC = () => {
                     </button>
                   </nav>
                   <div className="float-equation">{displayEquation}</div>
+                  {presenterDihedral && (
+                    <div className="stage-cue-row" role="status" aria-live="off">
+                      <span className="stage-cue-pill mono-figure">{presenterDihedral}</span>
+                    </div>
+                  )}
                   {isSn2Active && !selectedAtomId && !drawMode && (
                     <div className="stage-cue-row" role="status" aria-live="polite">
                       {sn2EndOn ? (
@@ -869,6 +1037,7 @@ export const App: React.FC = () => {
                         className="segment-btn"
                         onClick={() => {
                           setIrcReaction(DEFAULT_IRC_MECHANISM);
+                          setIrcIsLocalUpload(false);
                           setIrcError(null);
                           setT(0.15);
                         }}
@@ -950,6 +1119,8 @@ export const App: React.FC = () => {
               strings={strings}
               presentMode={presentMode}
               drawingActive={drawMode}
+              initialConfig={vseprState}
+              onStateChange={setVseprState}
               onViewportChange={() => clearStaleInk(true)}
               overlay={annotationLayer}
             />
@@ -961,6 +1132,9 @@ export const App: React.FC = () => {
               strings={strings}
               presentMode={presentMode}
               drawingActive={drawMode}
+              initialCrystal={crystalState.crystalId}
+              initialCage={crystalState.showAdamantane}
+              onStateChange={setCrystalState}
               onViewportChange={() => clearStaleInk(true)}
               overlay={annotationLayer}
             />
@@ -971,6 +1145,10 @@ export const App: React.FC = () => {
               locale={locale}
               presentMode={presentMode}
               drawingActive={drawMode}
+              initialCid={exploreShareState.cid}
+              initialBundled={exploreShareState.bundled}
+              onShareStateChange={setExploreShareState}
+              onOpenTrajectory={(text, title) => loadIrcTrajectoryText(text, title, true)}
               onViewportChange={() => clearStaleInk(true)}
               overlay={annotationLayer}
             />
