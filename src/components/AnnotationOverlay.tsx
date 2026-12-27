@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import { Trash2 } from 'lucide-react';
 
 interface AnnotationOverlayProps {
@@ -9,9 +9,12 @@ interface AnnotationOverlayProps {
   onClear: () => void;
 }
 
+type NormPoint = { nx: number; ny: number };
+
 /**
- * Classroom smartboard transparent ink canvas overlaid directly on the 3D studio.
- * Supports mouse, touch (Seewo 86" boards), and stylus via Pointer Events.
+ * Classroom smartboard transparent vector ink canvas overlaid directly on the 3D studio.
+ * Stores strokes in normalized [0..1] viewport coordinates so resizing or toggling
+ * Classroom Presenter Mode preserves every stroke cleanly!
  */
 export const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
   active,
@@ -21,8 +24,35 @@ export const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
   onClear
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const drawingRef = useRef<boolean>(false);
-  const lastPtRef = useRef<{ x: number; y: number } | null>(null);
+  const strokesRef = useRef<NormPoint[][]>([]);
+  const activePointerIdRef = useRef<number | null>(null);
+
+  const redrawAll = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const parent = canvas.parentElement;
+    if (!parent) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const w = parent.clientWidth;
+    const h = parent.clientHeight;
+    ctx.clearRect(0, 0, w, h);
+    ctx.strokeStyle = '#c84324';
+    ctx.lineWidth = 3;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    for (const stroke of strokesRef.current) {
+      if (stroke.length < 2) continue;
+      ctx.beginPath();
+      ctx.moveTo(stroke[0].nx * w, stroke[0].ny * h);
+      for (let i = 1; i < stroke.length; i++) {
+        ctx.lineTo(stroke[i].nx * w, stroke[i].ny * h);
+      }
+      ctx.stroke();
+    }
+  }, []);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -32,36 +62,41 @@ export const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
 
     const resize = () => {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const w = parent.clientWidth;
-      const h = parent.clientHeight;
-      // Preserve strokes across subtle resizes if already sized
-      canvas.width = Math.max(1, Math.floor(w * dpr));
-      canvas.height = Math.max(1, Math.floor(h * dpr));
+      const w = Math.max(1, parent.clientWidth);
+      const h = Math.max(1, parent.clientHeight);
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(h * dpr);
       const ctx = canvas.getContext('2d');
-      if (ctx) ctx.scale(dpr, dpr);
+      if (ctx) {
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+      redrawAll();
     };
 
     resize();
     const ro = new ResizeObserver(resize);
     ro.observe(parent);
     return () => ro.disconnect();
-  }, []);
+  }, [redrawAll]);
 
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (ctx) {
-      ctx.save();
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.restore();
-    }
-  }, [clearSignal]);
+    strokesRef.current = [];
+    redrawAll();
+  }, [clearSignal, redrawAll]);
 
-  const getLocalPt = (e: React.PointerEvent<HTMLCanvasElement>) => {
+  const getNormPt = (e: React.PointerEvent<HTMLCanvasElement>): NormPoint => {
     const rect = e.currentTarget.getBoundingClientRect();
-    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    const w = Math.max(1, rect.width);
+    const h = Math.max(1, rect.height);
+    return {
+      nx: (e.clientX - rect.left) / w,
+      ny: (e.clientY - rect.top) / h
+    };
+  };
+
+  const endStroke = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (activePointerIdRef.current !== e.pointerId) return;
+    activePointerIdRef.current = null;
   };
 
   return (
@@ -70,30 +105,36 @@ export const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
         ref={canvasRef}
         className={`annotation-canvas ${active ? 'is-drawing' : ''}`}
         onPointerDown={(e) => {
-          if (!active) return;
-          drawingRef.current = true;
+          if (!active || activePointerIdRef.current !== null) return;
+          activePointerIdRef.current = e.pointerId;
           e.currentTarget.setPointerCapture(e.pointerId);
-          lastPtRef.current = getLocalPt(e);
+          strokesRef.current.push([getNormPt(e)]);
         }}
         onPointerMove={(e) => {
-          if (!active || !drawingRef.current || !lastPtRef.current) return;
-          const ctx = canvasRef.current?.getContext('2d');
-          if (!ctx) return;
-          const next = getLocalPt(e);
+          if (!active || activePointerIdRef.current !== e.pointerId) return;
+          const stroke = strokesRef.current[strokesRef.current.length - 1];
+          if (!stroke) return;
+          const prev = stroke[stroke.length - 1];
+          const next = getNormPt(e);
+          stroke.push(next);
+
+          const canvas = canvasRef.current;
+          const parent = canvas?.parentElement;
+          const ctx = canvas?.getContext('2d');
+          if (!ctx || !parent) return;
+          const w = parent.clientWidth;
+          const h = parent.clientHeight;
           ctx.strokeStyle = '#c84324';
           ctx.lineWidth = 3;
           ctx.lineCap = 'round';
           ctx.lineJoin = 'round';
           ctx.beginPath();
-          ctx.moveTo(lastPtRef.current.x, lastPtRef.current.y);
-          ctx.lineTo(next.x, next.y);
+          ctx.moveTo(prev.nx * w, prev.ny * h);
+          ctx.lineTo(next.nx * w, next.ny * h);
           ctx.stroke();
-          lastPtRef.current = next;
         }}
-        onPointerUp={() => {
-          drawingRef.current = false;
-          lastPtRef.current = null;
-        }}
+        onPointerUp={endStroke}
+        onPointerCancel={endStroke}
       />
 
       {active && (

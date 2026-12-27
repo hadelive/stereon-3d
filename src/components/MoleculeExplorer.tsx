@@ -9,7 +9,8 @@ import {
   getElementStyle,
   ParsedMolecule,
   parseSdfV2000,
-  parseXyz
+  parseXyz,
+  QueryMode
 } from '../chemistry/parsers';
 import { angleDeg, distance3 } from '../chemistry/math';
 import { Vec3 } from '../chemistry/types';
@@ -45,12 +46,30 @@ function setCyl(mesh: THREE.Object3D, a: THREE.Vector3, b: THREE.Vector3, r: num
   mesh.scale.set(r, len, r);
 }
 
+function createExplorerFloorGrid(halfExtent = 8): THREE.LineSegments {
+  const verts: number[] = [];
+  for (let i = -halfExtent; i <= halfExtent; i++) {
+    verts.push(i, 0, -halfExtent, i, 0, halfExtent);
+    verts.push(-halfExtent, 0, i, halfExtent, 0, i);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+  const mat = new THREE.LineBasicMaterial({
+    color: 0xbcb4a4,
+    transparent: true,
+    opacity: 0.3,
+    depthWrite: false
+  });
+  return new THREE.LineSegments(geo, mat);
+}
+
 export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
   locale,
   presentMode,
   overlay
 }) => {
   const [query, setQuery] = useState<string>('Caffeine');
+  const [queryMode, setQueryMode] = useState<QueryMode>('auto');
   const [molecule, setMolecule] = useState<ParsedMolecule>(BUILTIN_ETHANOL);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -62,16 +81,23 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const labelLayerRef = useRef<HTMLDivElement | null>(null);
+  const measureTagRef = useRef<HTMLDivElement | null>(null);
+  const scaleBarFillRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Monotonic request ID + AbortController prevent async race conditions & stale overwrites
+  const requestIdRef = useRef<number>(0);
+  const abortRef = useRef<AbortController | null>(null);
 
   const molGroupRef = useRef<THREE.Group | null>(null);
   const vdwGroupRef = useRef<THREE.Group | null>(null);
   const measureGroupRef = useRef<THREE.Group | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
-  const floorRef = useRef<THREE.Mesh | null>(null);
+  const floorGroupRef = useRef<THREE.Group | null>(null);
   const atomMeshesRef = useRef<THREE.Mesh[]>([]);
   const atomPositionsRef = useRef<THREE.Vector3[]>([]);
+  const measureAnchorRef = useRef<THREE.Vector3 | null>(null);
   const sharedGeoRef = useRef<{
     sphere: THREE.SphereGeometry;
     vdw: THREE.SphereGeometry;
@@ -81,39 +107,60 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
   const stateRef = useRef({ showLabels, autoRotate, molecule });
   stateRef.current = { showLabels, autoRotate, molecule };
 
-  const loadByQuery = async (raw: string) => {
+  const loadByQuery = async (raw: string, modeOverride?: QueryMode) => {
     const clean = raw.trim();
     if (!clean) return;
+
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const reqId = ++requestIdRef.current;
+
     setLoading(true);
     setError(null);
     setSelectedIndices([]);
+
     try {
-      const mol = await fetchMoleculeFromPubChem(clean);
+      const mol = await fetchMoleculeFromPubChem(clean, modeOverride ?? queryMode, controller.signal);
+      if (reqId !== requestIdRef.current) return;
       setMolecule(mol);
+      setSelectedIndices([]);
     } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      if (reqId !== requestIdRef.current) return;
       setError(
         err instanceof Error
           ? err.message
           : locale === 'vi'
-            ? 'Không tải được dữ liệu 3D từ PubChem.'
-            : 'Could not fetch 3D structure from PubChem.'
+            ? 'Không tải được dữ liệu cấu trúc từ PubChem.'
+            : 'Could not fetch structure from PubChem.'
       );
     } finally {
-      setLoading(false);
+      if (reqId === requestIdRef.current) {
+        setLoading(false);
+      }
     }
   };
 
-  // Load Caffeine automatically on first open (falls back gracefully to built-in Ethanol if offline)
   useEffect(() => {
-    void loadByQuery('Caffeine');
+    void loadByQuery('Caffeine', 'name');
+    return () => {
+      abortRef.current?.abort();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+
+    // Cancel any in-flight PubChem request so it can NEVER overwrite the uploaded file!
+    abortRef.current?.abort();
+    requestIdRef.current += 1;
+    setLoading(false);
     setError(null);
     setSelectedIndices([]);
+
     try {
       const text = await file.text();
       const baseName = file.name.replace(/\.(sdf|mol|xyz)$/i, '');
@@ -141,6 +188,7 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
     if (!container) return;
 
     const scene = new THREE.Scene();
+    scene.fog = new THREE.Fog(0xf1eee7, 10, 32);
     const width = Math.max(container.clientWidth, 320);
     const height = Math.max(container.clientHeight, 320);
 
@@ -154,7 +202,7 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.04;
+    renderer.toneMappingExposure = 1.06;
     container.appendChild(renderer.domElement);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -165,30 +213,40 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
     controls.update();
     controlsRef.current = controls;
 
-    scene.add(new THREE.HemisphereLight(0xfffdf8, 0xd8d1c2, 1.15));
-    const key = new THREE.DirectionalLight(0xfff9ee, 1.65);
+    scene.add(new THREE.HemisphereLight(0xfffdf8, 0xd4cdc0, 1.12));
+    const key = new THREE.DirectionalLight(0xfff9ee, 1.75);
     key.position.set(7, 14, 9);
     key.castShadow = true;
-    key.shadow.mapSize.set(1024, 1024);
+    key.shadow.mapSize.set(2048, 2048);
     key.shadow.camera.left = -10;
     key.shadow.camera.right = 10;
     key.shadow.camera.top = 10;
     key.shadow.camera.bottom = -10;
-    key.shadow.radius = 4;
+    key.shadow.radius = 3.2;
     scene.add(key);
 
-    const fill = new THREE.DirectionalLight(0xe0ecff, 0.65);
+    const fill = new THREE.DirectionalLight(0xdbeafe, 0.7);
     fill.position.set(-8, 3, 6);
     scene.add(fill);
 
+    const rim = new THREE.DirectionalLight(0xffffff, 0.62);
+    rim.position.set(-3, 5, -10);
+    scene.add(rim);
+
+    const floorGroup = new THREE.Group();
+    floorGroup.position.y = -3.4;
     const floorGeo = new THREE.PlaneGeometry(40, 40);
-    const floorMat = new THREE.ShadowMaterial({ opacity: 0.12, color: 0x2c2822 });
+    const floorMat = new THREE.ShadowMaterial({ opacity: 0.14, color: 0x24201b });
     const floor = new THREE.Mesh(floorGeo, floorMat);
     floor.rotation.x = -Math.PI / 2;
-    floor.position.y = -3.4;
     floor.receiveShadow = true;
-    scene.add(floor);
-    floorRef.current = floor;
+    floorGroup.add(floor);
+
+    const floorGrid = createExplorerFloorGrid(8);
+    floorGrid.position.y = 0.005;
+    floorGroup.add(floorGrid);
+    scene.add(floorGroup);
+    floorGroupRef.current = floorGroup;
 
     const molGroup = new THREE.Group();
     const vdwGroup = new THREE.Group();
@@ -199,12 +257,11 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
     measureGroupRef.current = measureGroup;
 
     sharedGeoRef.current = {
-      sphere: new THREE.SphereGeometry(1, 32, 22),
+      sphere: new THREE.SphereGeometry(1, 34, 24),
       vdw: new THREE.SphereGeometry(1, 24, 16),
-      cylinder: new THREE.CylinderGeometry(1, 1, 1, 16)
+      cylinder: new THREE.CylinderGeometry(1, 1, 1, 18)
     };
 
-    // Click-to-measure raycasting (up to 3 atoms: 1=inspect, 2=distance, 3=angle)
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
     let downX = 0;
@@ -228,6 +285,8 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
         if (idx !== undefined) {
           setSelectedIndices((prev) => {
             if (prev.includes(idx)) return prev.filter((x) => x !== idx);
+            // On 2D schematics, allow single-atom inspection only (never fake 3D distances)
+            if (stateRef.current.molecule.dimension === 2) return [idx];
             if (prev.length >= 3) return [idx];
             return [...prev, idx];
           });
@@ -253,20 +312,60 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
 
     let raf = 0;
     const tempV = new THREE.Vector3();
+    const rightVec = new THREE.Vector3();
+    const pOrigin = new THREE.Vector3();
+    const pOneAng = new THREE.Vector3();
+
     const animate = () => {
       raf = requestAnimationFrame(animate);
       controls.autoRotate = stateRef.current.autoRotate;
       controls.autoRotateSpeed = 0.85;
       controls.update();
+
+      const camDist = camera.position.distanceTo(controls.target);
+      if (scene.fog instanceof THREE.Fog) {
+        scene.fog.near = Math.max(4, camDist * 0.85);
+        scene.fog.far = Math.max(18, camDist * 2.65);
+      }
+
       renderer.render(scene, camera);
 
-      // Update projected non-hydrogen element labels
+      const w = container.clientWidth;
+      const h = container.clientHeight;
+
+      // Calibrated 1.0 Å spatial scale bar (only for real 3D structures)
+      const barEl = scaleBarFillRef.current;
+      if (barEl && w > 0) {
+        rightVec.set(1, 0, 0).applyQuaternion(camera.quaternion).normalize();
+        pOrigin.copy(controls.target).project(camera);
+        pOneAng.copy(controls.target).add(rightVec).project(camera);
+        const pxPerAngstrom = Math.abs(pOneAng.x - pOrigin.x) * 0.5 * w;
+        barEl.style.width = `${Math.max(24, Math.min(180, pxPerAngstrom)).toFixed(1)}px`;
+      }
+
+      // Floating 3D measurement tag right on caliper/arc
+      const mEl = measureTagRef.current;
+      const anchor = measureAnchorRef.current;
+      if (mEl) {
+        if (anchor && stateRef.current.molecule.dimension === 3) {
+          tempV.copy(anchor).project(camera);
+          if (tempV.z <= 1) {
+            const x = (tempV.x * 0.5 + 0.5) * w;
+            const y = (-tempV.y * 0.5 + 0.5) * h;
+            mEl.style.opacity = '1';
+            mEl.style.transform = `translate3d(${x.toFixed(1)}px, ${(y - 16).toFixed(1)}px, 0) translate(-50%, -50%)`;
+          } else {
+            mEl.style.opacity = '0';
+          }
+        } else {
+          mEl.style.opacity = '0';
+        }
+      }
+
       const layer = labelLayerRef.current;
       const positions = atomPositionsRef.current;
       if (layer && positions.length > 0) {
         const showL = stateRef.current.showLabels;
-        const w = container.clientWidth;
-        const h = container.clientHeight;
         const children = layer.children;
         for (let i = 0; i < children.length; i++) {
           const el = children[i] as HTMLElement;
@@ -300,6 +399,8 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
       renderer.dispose();
       floorGeo.dispose();
       floorMat.dispose();
+      floorGrid.geometry.dispose();
+      (floorGrid.material as THREE.Material).dispose();
       sharedGeoRef.current?.sphere.dispose();
       sharedGeoRef.current?.vdw.dispose();
       sharedGeoRef.current?.cylinder.dispose();
@@ -316,7 +417,7 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
     const shared = sharedGeoRef.current;
     const camera = cameraRef.current;
     const controls = controlsRef.current;
-    const floor = floorRef.current;
+    const floorGrp = floorGroupRef.current;
     if (!molGroup || !vdwGroup || !shared) return;
 
     const clearGroup = (grp: THREE.Group) => {
@@ -341,7 +442,7 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
 
     const atomMatCache = new Map<string, THREE.MeshPhysicalMaterial>();
     const vdwMatCache = new Map<string, THREE.MeshPhysicalMaterial>();
-    const bondMatCache = new Map<number, THREE.MeshPhysicalMaterial>();
+    const bondMatCache = new Map<string, THREE.MeshPhysicalMaterial>();
 
     const atomMeshes: THREE.Mesh[] = [];
     const positions: THREE.Vector3[] = [];
@@ -359,8 +460,8 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
       if (!mat) {
         mat = new THREE.MeshPhysicalMaterial({
           color: style.color,
-          roughness: a.element === 'H' ? 0.34 : 0.28,
-          clearcoat: 0.4
+          roughness: a.element === 'H' ? 0.3 : 0.24,
+          clearcoat: 0.48
         });
         atomMatCache.set(a.element, mat);
       }
@@ -397,11 +498,17 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
     const perp = new THREE.Vector3();
     const off = new THREE.Vector3();
 
-    const getBondMat = (col: number) => {
-      let m = bondMatCache.get(col);
+    const getBondMat = (col: number, aromaticHalf = false) => {
+      const key = `${col}_${aromaticHalf ? 'ar' : 's'}`;
+      let m = bondMatCache.get(key);
       if (!m) {
-        m = new THREE.MeshPhysicalMaterial({ color: col, roughness: 0.36 });
-        bondMatCache.set(col, m);
+        m = new THREE.MeshPhysicalMaterial({
+          color: col,
+          roughness: 0.36,
+          transparent: aromaticHalf,
+          opacity: aromaticHalf ? 0.42 : 1
+        });
+        bondMatCache.set(key, m);
       }
       return m;
     };
@@ -418,9 +525,27 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
       const ref = Math.abs(dir.y) < 0.85 ? UP : new THREE.Vector3(1, 0, 0);
       perp.crossVectors(dir, ref).normalize();
 
+      if (b.order === 1.5) {
+        // Aromatic bond: 1 primary sigma cylinder + 1 lighter delocalized pi-half cylinder
+        off.copy(perp).multiplyScalar(0.08);
+        const cA1 = new THREE.Mesh(shared.cylinder, getBondMat(colA, false));
+        const cB1 = new THREE.Mesh(shared.cylinder, getBondMat(colB, false));
+        cA1.castShadow = true;
+        cB1.castShadow = true;
+        setCyl(cA1, posA.clone().add(off), mid.clone().add(off), 0.072);
+        setCyl(cB1, mid.clone().add(off), posB.clone().add(off), 0.072);
+
+        const cA2 = new THREE.Mesh(shared.cylinder, getBondMat(colA, true));
+        const cB2 = new THREE.Mesh(shared.cylinder, getBondMat(colB, true));
+        setCyl(cA2, posA.clone().sub(off), mid.clone().sub(off), 0.052);
+        setCyl(cB2, mid.clone().sub(off), posB.clone().sub(off), 0.052);
+        molGroup.add(cA1, cB1, cA2, cB2);
+        continue;
+      }
+
       const offsets: number[] =
-        b.order === 3 ? [-0.11, 0, 0.11] : b.order >= 1.5 ? [-0.085, 0.085] : [0];
-      const cylRadius = b.order >= 2 ? 0.068 : 0.085;
+        b.order === 3 ? [-0.11, 0, 0.11] : b.order >= 2 ? [-0.085, 0.085] : [0];
+      const cylRadius = b.order >= 2 ? 0.064 : 0.085;
 
       for (const o of offsets) {
         off.copy(perp).multiplyScalar(o);
@@ -438,26 +563,27 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
       }
     }
 
-    if (floor) {
-      floor.position.y = Math.min(-2.4, minY - 1.2);
+    if (floorGrp) {
+      floorGrp.position.y = Math.min(-2.2, minY - 1.15);
+      floorGrp.visible = molecule.dimension === 3;
     }
 
     if (camera && controls) {
       const dist = Math.max(6.2, maxR * 2.55);
       camera.position.set(dist * 0.25, dist * 0.22, dist);
       controls.target.set(0, 0, 0);
+      controls.maxDistance = Math.max(25, maxR * 6);
       controls.update();
     }
   }, [molecule, resetSignal]);
 
-  // Toggle vdW group visibility
   useEffect(() => {
     if (vdwGroupRef.current) {
-      vdwGroupRef.current.visible = showVdw;
+      vdwGroupRef.current.visible = showVdw && molecule.dimension === 3;
     }
-  }, [showVdw]);
+  }, [showVdw, molecule.dimension]);
 
-  // Render 3D measurement highlights (selection rings, 2-atom distance bar, 3-atom angle arc)
+  // Render 3D measurement highlights + anchor point for floating 3D badge
   useEffect(() => {
     const grp = measureGroupRef.current;
     if (!grp) return;
@@ -472,9 +598,11 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
         else mat.dispose();
       }
     }
+    measureAnchorRef.current = null;
 
+    const validIndices = selectedIndices.filter((idx) => idx >= 0 && idx < molecule.atoms.length);
     const positions = atomPositionsRef.current;
-    for (const idx of selectedIndices) {
+    for (const idx of validIndices) {
       const pos = positions[idx];
       const atom = molecule.atoms[idx];
       if (!pos || !atom) continue;
@@ -491,10 +619,11 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
       grp.add(halo);
     }
 
-    // 2+ atoms: dashed distance ruler between 0 and 1
-    if (selectedIndices.length >= 2) {
-      const p0 = positions[selectedIndices[0]];
-      const p1 = positions[selectedIndices[1]];
+    if (molecule.dimension === 2) return;
+
+    if (validIndices.length === 2) {
+      const p0 = positions[validIndices[0]];
+      const p1 = positions[validIndices[1]];
       if (p0 && p1) {
         const lineGeo = new THREE.BufferGeometry().setFromPoints([p0, p1]);
         const lineMat = new THREE.LineDashedMaterial({
@@ -505,29 +634,39 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
         const line = new THREE.Line(lineGeo, lineMat);
         line.computeLineDistances();
         grp.add(line);
+        measureAnchorRef.current = new THREE.Vector3().lerpVectors(p0, p1, 0.5);
       }
     }
 
-    // 3 atoms: dashed second leg + vermilion angle arc at vertex atom 1
-    if (selectedIndices.length === 3) {
-      const p0 = positions[selectedIndices[0]];
-      const p1 = positions[selectedIndices[1]];
-      const p2 = positions[selectedIndices[2]];
+    if (validIndices.length === 3) {
+      const p0 = positions[validIndices[0]];
+      const p1 = positions[validIndices[1]];
+      const p2 = positions[validIndices[2]];
       if (p0 && p1 && p2) {
-        const lineGeo = new THREE.BufferGeometry().setFromPoints([p1, p2]);
-        const lineMat = new THREE.LineDashedMaterial({
+        const lineGeo1 = new THREE.BufferGeometry().setFromPoints([p0, p1]);
+        const lineMat1 = new THREE.LineDashedMaterial({
           color: 0xc84324,
           dashSize: 0.18,
           gapSize: 0.1
         });
-        const line = new THREE.Line(lineGeo, lineMat);
-        line.computeLineDistances();
-        grp.add(line);
+        const line1 = new THREE.Line(lineGeo1, lineMat1);
+        line1.computeLineDistances();
+        grp.add(line1);
+
+        const lineGeo2 = new THREE.BufferGeometry().setFromPoints([p1, p2]);
+        const lineMat2 = new THREE.LineDashedMaterial({
+          color: 0xc84324,
+          dashSize: 0.18,
+          gapSize: 0.1
+        });
+        const line2 = new THREE.Line(lineGeo2, lineMat2);
+        line2.computeLineDistances();
+        grp.add(line2);
 
         const u = new THREE.Vector3().subVectors(p0, p1).normalize();
         const v = new THREE.Vector3().subVectors(p2, p1).normalize();
         const pts: THREE.Vector3[] = [];
-        const arcR = 0.82;
+        const arcR = 0.85;
         for (let s = 0; s <= 24; s++) {
           const frac = s / 24;
           pts.push(
@@ -537,42 +676,44 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
         const arcGeo = new THREE.BufferGeometry().setFromPoints(pts);
         const arcMat = new THREE.LineBasicMaterial({ color: 0xc84324 });
         grp.add(new THREE.Line(arcGeo, arcMat));
+        measureAnchorRef.current = pts[12].clone();
       }
     }
   }, [selectedIndices, molecule]);
 
-  // Compute live measurement readout from clicked atoms
+  // Safe live measurement readout (guards bounds against stale indices!)
   const measurement = useMemo(() => {
-    const pts: Vec3[] = selectedIndices
-      .map((idx) => molecule.atoms[idx])
-      .filter(Boolean)
-      .map((a) => [a.x, a.y, a.z] as Vec3);
+    const valid = selectedIndices.filter((idx) => idx >= 0 && idx < molecule.atoms.length);
+    const pts: Vec3[] = valid.map((idx) => {
+      const a = molecule.atoms[idx];
+      return [a.x, a.y, a.z] as Vec3;
+    });
 
-    if (selectedIndices.length === 2 && pts.length === 2) {
-      const a0 = molecule.atoms[selectedIndices[0]];
-      const a1 = molecule.atoms[selectedIndices[1]];
+    if (molecule.dimension === 3 && valid.length === 2 && pts.length === 2) {
+      const a0 = molecule.atoms[valid[0]];
+      const a1 = molecule.atoms[valid[1]];
       return {
         kind: 'distance' as const,
         label: `${a0.element}${a0.index + 1} — ${a1.element}${a1.index + 1}`,
         value: `${distance3(pts[0], pts[1]).toFixed(2)} Å`
       };
     }
-    if (selectedIndices.length === 3 && pts.length === 3) {
-      const a0 = molecule.atoms[selectedIndices[0]];
-      const a1 = molecule.atoms[selectedIndices[1]];
-      const a2 = molecule.atoms[selectedIndices[2]];
+    if (molecule.dimension === 3 && valid.length === 3 && pts.length === 3) {
+      const a0 = molecule.atoms[valid[0]];
+      const a1 = molecule.atoms[valid[1]];
+      const a2 = molecule.atoms[valid[2]];
       return {
         kind: 'angle' as const,
         label: `∠ ${a0.element}${a0.index + 1}–${a1.element}${a1.index + 1}–${a2.element}${a2.index + 1}`,
         value: `${angleDeg(pts[0], pts[1], pts[2]).toFixed(1)}°`
       };
     }
-    if (selectedIndices.length === 1) {
-      const a0 = molecule.atoms[selectedIndices[0]];
+    if (valid.length >= 1) {
+      const a0 = molecule.atoms[valid[0]];
       const style = getElementStyle(a0.element);
       return {
         kind: 'atom' as const,
-        label: `${a0.element}${a0.index + 1} (Z = ${style.atomicNumber})`,
+        label: `${a0.element}${a0.index + 1}${style.atomicNumber ? ` (Z = ${style.atomicNumber})` : ''}`,
         value: `r(vdW) ${style.vdwRadius.toFixed(2)} Å`
       };
     }
@@ -587,6 +728,15 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
     [molecule]
   );
 
+  const sourceLabel =
+    molecule.source === 'pubchem'
+      ? `PubChem ${molecule.dimension}D${molecule.cid ? ` (CID ${molecule.cid})` : ''}`
+      : molecule.source === 'file'
+        ? locale === 'vi'
+          ? `File ${molecule.dimension}D${molecule.bondsInferred ? ' (liên kết ước lượng)' : ''}`
+          : `Local ${molecule.dimension}D file${molecule.bondsInferred ? ' (inferred bonds)' : ''}`
+        : 'Built-in 3D';
+
   return (
     <main className={`studio-layout ${presentMode ? 'is-presenting' : ''}`}>
       <section className="studio-stage" aria-label="Molecule Explorer">
@@ -599,20 +749,23 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
               <span className="float-equation">
                 {molecule.formula}
                 {molecule.molecularWeight ? ` · ${molecule.molecularWeight}` : ''}
+                {molecule.dimension === 2 ? ' · 2D' : ''}
               </span>
             </div>
           </div>
 
           <div className="stage-float-tr" role="toolbar">
-            <button
-              type="button"
-              className={`hud-btn ${showVdw ? 'is-active' : ''}`}
-              aria-pressed={showVdw}
-              onClick={() => setShowVdw((v) => !v)}
-            >
-              <Layers size={14} aria-hidden="true" />
-              <span>{locale === 'vi' ? 'Vỏ vdW' : 'vdW Shell'}</span>
-            </button>
+            {molecule.dimension === 3 && (
+              <button
+                type="button"
+                className={`hud-btn ${showVdw ? 'is-active' : ''}`}
+                aria-pressed={showVdw}
+                onClick={() => setShowVdw((v) => !v)}
+              >
+                <Layers size={14} aria-hidden="true" />
+                <span>{locale === 'vi' ? 'Vỏ vdW' : 'vdW Shell'}</span>
+              </button>
+            )}
             <button
               type="button"
               className={`hud-btn ${showLabels ? 'is-active' : ''}`}
@@ -654,6 +807,22 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
             ))}
           </div>
 
+          <div className="viewport-labels" aria-hidden="true">
+            <div ref={measureTagRef} className="angle-tag">
+              {measurement && measurement.kind !== 'atom' ? measurement.value : ''}
+            </div>
+          </div>
+
+          {molecule.dimension === 3 && (
+            <div className="scale-bar" aria-hidden="true">
+              <div className="scale-bar-track" ref={scaleBarFillRef}>
+                <span className="scale-bar-tick scale-bar-tick--l" />
+                <span className="scale-bar-tick scale-bar-tick--r" />
+              </div>
+              <span className="scale-bar-label">1.0 Å</span>
+            </div>
+          )}
+
           {overlay}
 
           {measurement ? (
@@ -673,9 +842,13 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
             </div>
           ) : (
             <div className="canvas-whisper">
-              {locale === 'vi'
-                ? 'Bấm chọn 2 nguyên tử để đo khoảng cách (Å), bấm 3 nguyên tử để đo góc liên kết (°)'
-                : 'Click 2 atoms to measure distance (Å), or 3 atoms to measure bond angle (°)'}
+              {molecule.dimension === 2
+                ? locale === 'vi'
+                  ? 'Cấu trúc 2D phẳng (không có tọa độ 3D thực trên PubChem — không đo khoảng cách Å)'
+                  : 'Planar 2D schematic (no PubChem 3D conformer available — Ångström measurements disabled)'
+                : locale === 'vi'
+                  ? 'Bấm chọn 2 nguyên tử để đo khoảng cách (Å), bấm 3 nguyên tử để đo góc liên kết (°)'
+                  : 'Click 2 atoms to measure distance (Å), or 3 atoms to measure bond angle (°)'}
             </div>
           )}
         </div>
@@ -691,7 +864,8 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
                 }`}
                 onClick={() => {
                   setQuery(name);
-                  void loadByQuery(name);
+                  setQueryMode('name');
+                  void loadByQuery(name, 'name');
                 }}
               >
                 {name}
@@ -725,9 +899,13 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder={
-                    locale === 'vi'
-                      ? 'VD: aspirin, axit axetic, glucozo, CC(=O)O...'
-                      : 'e.g. aspirin, glucose, cisplatin, CC(=O)O...'
+                    queryMode === 'smiles'
+                      ? 'VD: CCO, CC(=O)O, c1ccccc1...'
+                      : queryMode === 'cid'
+                        ? 'VD: 702, 2244, 2519...'
+                        : locale === 'vi'
+                          ? 'VD: aspirin, axit axetic, CCO...'
+                          : 'e.g. aspirin, glucose, CCO...'
                   }
                   aria-label="Search chemical compound"
                 />
@@ -736,14 +914,41 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
                 {loading ? (
                   <Loader2 size={14} className="spin-icon" aria-hidden="true" />
                 ) : locale === 'vi' ? (
-                  'Tải 3D'
+                  'Tải'
                 ) : (
-                  'Load 3D'
+                  'Load'
                 )}
               </button>
             </form>
 
+            <div className="composer-chips" role="group" aria-label="Query type">
+              {(
+                [
+                  ['auto', locale === 'vi' ? 'Tự động' : 'Auto'],
+                  ['name', locale === 'vi' ? 'Tên chất' : 'Name'],
+                  ['smiles', 'SMILES'],
+                  ['cid', 'CID']
+                ] as Array<[QueryMode, string]>
+              ).map(([m, label]) => (
+                <button
+                  key={m}
+                  type="button"
+                  className={`mini-chip ${queryMode === m ? 'is-active' : ''}`}
+                  onClick={() => setQueryMode(m)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
             {error && <p className="error-inline">{error}</p>}
+            {molecule.dimension === 2 && (
+              <p className="warning-inline">
+                {locale === 'vi'
+                  ? 'PubChem không có conformer 3D cho chất này — đang hiển thị sơ đồ phẳng 2D (tắt đo khoảng cách Å để tránh sai lệch khoa học).'
+                  : 'PubChem has no 3D conformer for this compound — showing a planar 2D schematic (physical Ångström measurements disabled).'}
+              </p>
+            )}
 
             <div className="upload-row">
               <input
@@ -807,15 +1012,7 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
                 <span className="telemetry-label">
                   {locale === 'vi' ? 'Nguồn dữ liệu' : 'Source'}
                 </span>
-                <span className="telemetry-note">
-                  {molecule.source === 'pubchem'
-                    ? `PubChem 3D${molecule.cid ? ` (CID ${molecule.cid})` : ''}`
-                    : molecule.source === 'file'
-                      ? locale === 'vi'
-                        ? 'File tải lên'
-                        : 'Local file'
-                      : 'Built-in 3D'}
-                </span>
+                <span className="telemetry-note">{sourceLabel}</span>
               </div>
             </div>
           </section>

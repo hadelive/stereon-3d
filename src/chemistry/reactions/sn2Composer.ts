@@ -1,13 +1,14 @@
 import { AtomSpec, BondSpec, ElementSymbol, ReactionMechanism, Vec3 } from '../types';
 import { sn2Walden } from './sn2Walden';
 import {
-  addVec3,
   bezier3,
   lerp,
   methylHydrogens,
   reactionEnergyCurve,
   smootherstep,
-  smoothstep
+  smoothstep,
+  subVec3,
+  tetrahedralTriad
 } from '../math';
 
 export type Sn2SubstrateId = 'methyl' | 'ethyl' | 'secbutyl' | 'tbutyl';
@@ -20,67 +21,83 @@ export interface Sn2Recipe {
   nucleophile: Sn2NucleophileId;
 }
 
-const LG_DATA: Record<Sn2LeavingId, { bondLen: number; tsLen: number; bde: number; eaShift: number }> = {
-  Cl: { bondLen: 1.78, tsLen: 2.24, bde: 339, eaShift: 14 },
-  Br: { bondLen: 1.94, tsLen: 2.42, bde: 285, eaShift: 0 },
-  I: { bondLen: 2.14, tsLen: 2.64, bde: 218, eaShift: -10 }
+const LG_DATA: Record<Sn2LeavingId, { bondLen: number; tsLen: number; relEa: number; relStab: number }> = {
+  Cl: { bondLen: 1.78, tsLen: 2.24, relEa: 14, relStab: 15 },
+  Br: { bondLen: 1.94, tsLen: 2.42, relEa: 0, relStab: 0 },
+  I: { bondLen: 2.14, tsLen: 2.64, relEa: -10, relStab: -18 }
 };
 
 const NU_DATA: Record<
   Sn2NucleophileId,
-  { element: ElementSymbol; label: string; formula: string; productSuffix: string; bondLen: number; tsLen: number; bde: number; eaShift: number }
+  { element: ElementSymbol; label: string; formula: string; productSuffix: string; bondLen: number; tsLen: number; relEa: number; relStab: number }
 > = {
-  OH: { element: 'O', label: 'O (Nu)', formula: 'HO⁻', productSuffix: 'OH', bondLen: 1.43, tsLen: 2.04, bde: 358, eaShift: 0 },
-  CN: { element: 'C', label: 'C (CN⁻)', formula: 'CN⁻', productSuffix: 'CN', bondLen: 1.47, tsLen: 2.1, bde: 380, eaShift: -8 },
-  SH: { element: 'S', label: 'S (HS⁻)', formula: 'HS⁻', productSuffix: 'SH', bondLen: 1.82, tsLen: 2.38, bde: 272, eaShift: -10 },
-  I: { element: 'I', label: 'I (Nu)', formula: 'I⁻', productSuffix: 'I', bondLen: 2.14, tsLen: 2.64, bde: 218, eaShift: -6 }
+  OH: { element: 'O', label: 'O (Nu)', formula: 'HO⁻', productSuffix: 'OH', bondLen: 1.43, tsLen: 2.04, relEa: 0, relStab: -38 },
+  CN: { element: 'C', label: 'C (CN⁻)', formula: 'CN⁻', productSuffix: 'CN', bondLen: 1.47, tsLen: 2.1, relEa: -8, relStab: -46 },
+  SH: { element: 'S', label: 'S (HS⁻)', formula: 'HS⁻', productSuffix: 'SH', bondLen: 1.82, tsLen: 2.38, relEa: -10, relStab: -20 },
+  I: { element: 'I', label: 'I (Nu)', formula: 'I⁻', productSuffix: 'I', bondLen: 2.14, tsLen: 2.64, relEa: -6, relStab: 18 }
 };
 
 const SUB_DATA: Record<
   Sn2SubstrateId,
-  { name: string; eaShift: number; stereoNote: string }
+  { name: string; relEa: number; stereoNote: string; isChiral: boolean }
 > = {
-  methyl: { name: 'CH₃', eaShift: -18, stereoNote: 'Không án ngữ lập thể (tốc độ nhanh nhất)' },
-  ethyl: { name: 'CH₃CH₂', eaShift: -6, stereoNote: 'Cơ chất bậc 1 — tấn công phía sau rất thuận lợi' },
-  secbutyl: { name: '(R)-2-butyl', eaShift: 0, stereoNote: 'Tâm bất đối nghịch đảo Walden (R) → (S) 100%' },
-  tbutyl: { name: '(CH₃)₃C', eaShift: 95, stereoNote: 'Ba nhóm CH₃ bít kín hướng 180° — SN2 bị khóa lập thể' }
+  methyl: { name: 'CH₃', relEa: -18, stereoNote: 'Không cản trở lập thể (tâm không bất đối)', isChiral: false },
+  ethyl: { name: 'CH₃CH₂', relEa: -6, stereoNote: 'Cơ chất bậc 1 — tấn công phía sau thuận lợi (không bất đối)', isChiral: false },
+  secbutyl: { name: '(R)-2-butyl', relEa: 0, stereoNote: 'Tâm bất đối nghịch đảo không gian Walden', isChiral: true },
+  tbutyl: { name: '(CH₃)₃C', relEa: 95, stereoNote: 'Ba nhóm CH₃ bít kín hướng 180° — SN2 bị khóa lập thể', isChiral: false }
 };
 
 /**
  * Generalized 3D SN2 Reaction Composer:
  * Dynamically constructs 48 chemically distinct 3D reactions (4 substrates x 3 leaving groups x 4 nucleophiles)
- * with accurate covalent radii, bond-dissociation energetics, and frontier orbitals.
+ * with consistent tetrahedral substituent geometry, true C≡N triple bonds, steric-blocking recoil for t-Bu,
+ * and honest qualitative relative energetics.
  */
 export function buildSn2Mechanism(recipe: Sn2Recipe): ReactionMechanism {
   const lg = LG_DATA[recipe.leaving];
   const nu = NU_DATA[recipe.nucleophile];
   const sub = SUB_DATA[recipe.substrate];
+  const isBlocked = recipe.substrate === 'tbutyl';
+  const tsT = 0.5;
 
-  const cPos = (t: number): Vec3 => [lerp(0.08, -0.08, smootherstep(0, 1, t)), 0, 0];
+  const cPos = (t: number): Vec3 => {
+    if (isBlocked) {
+      // Slight recoil twitch at steric encounter, never inverts
+      const bump = Math.sin(smootherstep(0, 1, t) * Math.PI);
+      return [0.08 + 0.04 * bump, 0, 0];
+    }
+    return [lerp(0.08, -0.08, smootherstep(0, 1, t)), 0, 0];
+  };
 
   const umbrellaPos = (t: number, bondLen: number, phiDeg: number): Vec3 => {
     const c = cPos(t);
     const s = smootherstep(0, 1, t);
-    const cosA = lerp(-0.3338, 0.3338, s);
+    const cosA = isBlocked
+      ? -0.3338 + 0.04 * Math.sin(s * Math.PI)
+      : lerp(-0.3338, 0.3338, s);
     const r = Math.sqrt(Math.max(0.01, 1 - cosA * cosA)) * bondLen;
     const phi = (phiDeg * Math.PI) / 180;
     return [c[0] + cosA * bondLen, c[1] + r * Math.sin(phi), c[2] + r * Math.cos(phi)];
   };
 
   const nuPos = (t: number): Vec3 =>
-    bezier3([-3.75, 0, 0], [-nu.tsLen, 0, 0], [-(nu.bondLen + 0.08), 0, 0], t);
+    isBlocked
+      ? bezier3([-3.95, 0, 0], [-2.95, 0, 0], [-3.85, 0, 0], t, tsT)
+      : bezier3([-3.75, 0, 0], [-nu.tsLen, 0, 0], [-(nu.bondLen + 0.08), 0, 0], t, tsT);
 
   const lgPos = (t: number): Vec3 =>
-    bezier3([lg.bondLen + 0.08, 0, 0], [lg.tsLen, 0, 0], [3.95, 0, 0], t);
+    isBlocked
+      ? bezier3([lg.bondLen + 0.08, 0, 0], [lg.bondLen + 0.14, 0, 0], [lg.bondLen + 0.08, 0, 0], t, tsT)
+      : bezier3([lg.bondLen + 0.08, 0, 0], [lg.tsLen, 0, 0], [3.95, 0, 0], t, tsT);
 
   const atoms: AtomSpec[] = [
     {
       id: 'c_star',
       element: 'C',
-      label: recipe.substrate === 'secbutyl' ? 'C*' : recipe.substrate === 'tbutyl' ? 'C (3°)' : 'C',
+      label: sub.isChiral ? 'C*' : isBlocked ? 'C (3°)' : 'C',
       role: 'center',
       pos: cPos,
-      charge: (t) => (t > 0.25 && t < 0.75 ? 'δ+' : null)
+      charge: (t) => (!isBlocked && t > 0.25 && t < 0.75 ? 'δ+' : null)
     },
     {
       id: 'lg',
@@ -88,7 +105,7 @@ export function buildSn2Mechanism(recipe: Sn2Recipe): ReactionMechanism {
       label: `${recipe.leaving} (LG)`,
       role: 'leaving',
       pos: lgPos,
-      charge: (t) => (t < 0.2 ? null : t < 0.78 ? 'δ−' : '−')
+      charge: (t) => (isBlocked ? null : t < 0.2 ? null : t < 0.78 ? 'δ−' : '−')
     },
     {
       id: 'nu_atom',
@@ -96,7 +113,7 @@ export function buildSn2Mechanism(recipe: Sn2Recipe): ReactionMechanism {
       label: nu.label,
       role: 'nucleophile',
       pos: nuPos,
-      charge: (t) => (t < 0.22 ? '−' : t < 0.78 ? 'δ−' : null)
+      charge: (t) => (isBlocked ? '−' : t < 0.22 ? '−' : t < 0.78 ? 'δ−' : null)
     }
   ];
 
@@ -106,18 +123,17 @@ export function buildSn2Mechanism(recipe: Sn2Recipe): ReactionMechanism {
       from: 'nu_atom',
       to: 'c_star',
       kind: 'forming',
-      order: (t) => smoothstep(0.12, 0.88, t)
+      order: (t) => (isBlocked ? 0 : smoothstep(0.12, 0.88, t))
     },
     {
       id: 'b_lg_break',
       from: 'c_star',
       to: 'lg',
       kind: 'breaking',
-      order: (t) => 1 - smoothstep(0.12, 0.88, t)
+      order: (t) => (isBlocked ? 1 : 1 - smoothstep(0.12, 0.88, t))
     }
   ];
 
-  // Nucleophile tail atom(s)
   if (recipe.nucleophile === 'OH' || recipe.nucleophile === 'SH') {
     const tailLen = recipe.nucleophile === 'OH' ? 0.96 : 1.34;
     atoms.push({
@@ -139,11 +155,11 @@ export function buildSn2Mechanism(recipe: Sn2Recipe): ReactionMechanism {
         return [p[0] - 1.16, p[1], p[2]];
       }
     });
-    // C≡N triple/strong multiple bond rendered as double/strong cylinder
-    bonds.push({ id: 'b_nu_tail', from: 'nu_atom', to: 'nu_tail', order: () => 2 });
+    // True C≡N triple bond (bond order = 3)
+    bonds.push({ id: 'b_nu_tail', from: 'nu_atom', to: 'nu_tail', order: () => 3 });
   }
 
-  // Helper to attach H, Methyl, or Ethyl onto one of the 3 umbrella arms (phi = 90, 210, 330)
+  // Attach H, Methyl, or Ethyl onto one of the 3 umbrella arms using continuous local frames
   const addArm = (armId: string, kind: 'H' | 'Me' | 'Et', phiDeg: number) => {
     if (kind === 'H') {
       atoms.push({
@@ -172,16 +188,14 @@ export function buildSn2Mechanism(recipe: Sn2Recipe): ReactionMechanism {
         atoms.push({
           id: hid,
           element: 'H',
-          pos: (t) => methylHydrogens(cPos(t), c1Pos(t), phiDeg * 0.25)[k]
+          pos: (t) => methylHydrogens(cPos(t), c1Pos(t), phiDeg * 0.25, [1, 0, 0])[k]
         });
         bonds.push({ id: `b_${hid}`, from: armId, to: hid, order: () => 1 });
       }
     } else {
-      const c2Pos = (t: number): Vec3 => {
-        const base = c1Pos(t);
-        const s = smootherstep(0, 1, t);
-        return addVec3(base, [lerp(-0.42, 0.42, s), -1.36, -0.58]);
-      };
+      // Exact tetrahedral ethyl (109.5° at CH2, d(C-C)=1.53 Å, d(C-H)=1.09 Å), zero discontinuities
+      const c2Pos = (t: number): Vec3 =>
+        tetrahedralTriad(cPos(t), c1Pos(t), 60, 1.53, [1, 0, 0], 109.5)[0];
       const c2Id = `${armId}_c2`;
       atoms.push({ id: c2Id, element: 'C', label: 'CH₃', role: 'spectator', pos: c2Pos });
       bonds.push({ id: `b_${c2Id}`, from: armId, to: c2Id, order: () => 1 });
@@ -190,7 +204,7 @@ export function buildSn2Mechanism(recipe: Sn2Recipe): ReactionMechanism {
         atoms.push({
           id: hid,
           element: 'H',
-          pos: (t) => methylHydrogens(cPos(t), c1Pos(t), 40)[k]
+          pos: (t) => tetrahedralTriad(cPos(t), c1Pos(t), 60, 1.09, [1, 0, 0], 109.5)[k + 1]
         });
         bonds.push({ id: `b_${hid}`, from: armId, to: hid, order: () => 1 });
       }
@@ -199,7 +213,7 @@ export function buildSn2Mechanism(recipe: Sn2Recipe): ReactionMechanism {
         atoms.push({
           id: hid,
           element: 'H',
-          pos: (t) => methylHydrogens(c1Pos(t), c2Pos(t), 0)[k]
+          pos: (t) => methylHydrogens(c1Pos(t), c2Pos(t), 60, subVec3(cPos(t), c1Pos(t)))[k]
         });
         bonds.push({ id: `b_${hid}`, from: c2Id, to: hid, order: () => 1 });
       }
@@ -224,22 +238,26 @@ export function buildSn2Mechanism(recipe: Sn2Recipe): ReactionMechanism {
     addArm('arm3', 'Me', 330);
   }
 
-  // Physically grounded kinetics (Ea) and thermodynamics (deltaH from BDE difference!)
-  // For identity reaction (e.g., I- + R-I -> R-I + I-), deltaH is EXACTLY 0 kJ/mol!
+  // Qualitative relative barrier/thermodynamics (not claimed as experimental kJ/mol)
   const isIdentity = recipe.nucleophile === 'I' && recipe.leaving === 'I';
-  const rawDeltaH = isIdentity ? 0 : Math.round((lg.bde - nu.bde) * 0.62);
-  const deltaH = Math.max(-95, Math.min(48, rawDeltaH));
-  const ea = Math.max(46, Math.round(88 + sub.eaShift + lg.eaShift + nu.eaShift + Math.max(0, deltaH * 0.35)));
-  const tsT = deltaH < -35 ? 0.45 : deltaH > 15 ? 0.56 : 0.5;
+  const relDeltaH = isBlocked ? 0 : isIdentity ? 0 : Math.max(-60, Math.min(30, nu.relStab - lg.relStab));
+  const relEa = isBlocked
+    ? 175
+    : Math.max(45, 88 + sub.relEa + lg.relEa + nu.relEa);
 
   const reactantName = `${sub.name}–${recipe.leaving}`;
-  const productName =
-    recipe.substrate === 'secbutyl'
-      ? `(S)-2-butyl–${nu.productSuffix}`
-      : `${sub.name}–${nu.productSuffix}`;
+  const productName = sub.isChiral
+    ? `2-butyl–${nu.productSuffix} (nghịch đảo)`
+    : `${sub.name}–${nu.productSuffix}`;
 
-  const arrow = recipe.substrate === 'tbutyl' ? '↛' : '→';
-  const equation = `${nu.formula} + ${reactantName} ${arrow} ${productName} + ${recipe.leaving}⁻`;
+  const equation = isBlocked
+    ? `${nu.formula} + ${reactantName} ↛ (Khóa lập thể SN2)`
+    : `${nu.formula} + ${reactantName} → ${productName} + ${recipe.leaving}⁻`;
+
+  const blockedEnergyCurve = (t: number) => {
+    const s = smootherstep(0, 1, t);
+    return relEa * Math.pow(Math.sin(s * Math.PI), 1.4);
+  };
 
   return {
     ...sn2Walden,
@@ -255,7 +273,7 @@ export function buildSn2Mechanism(recipe: Sn2Recipe): ReactionMechanism {
         description: `Cặp electron tự do trên ${nu.formula} tiến dọc trục 180° vào thùy sau của σ*(C–${recipe.leaving}).`,
         lobes: (t) => {
           const o = nuPos(t);
-          const fade = 1 - smoothstep(0.55, 0.92, t);
+          const fade = isBlocked ? 0.9 : 1 - smoothstep(0.55, 0.92, t);
           return [
             {
               position: [o[0] + 0.14, o[1], o[2]],
@@ -275,8 +293,8 @@ export function buildSn2Mechanism(recipe: Sn2Recipe): ReactionMechanism {
         lobes: (t) => {
           const c = cPos(t);
           const br = lgPos(t);
-          const fade = 1 - smoothstep(0.62, 0.96, t);
-          const tsFactor = Math.exp(-Math.pow((t - 0.5) / 0.26, 2));
+          const fade = isBlocked ? 0.9 : 1 - smoothstep(0.62, 0.96, t);
+          const tsFactor = isBlocked ? 0.1 : Math.exp(-Math.pow((t - tsT) / 0.26, 2));
           return [
             {
               position: [c[0] - 0.06, c[1], c[2]],
@@ -297,84 +315,139 @@ export function buildSn2Mechanism(recipe: Sn2Recipe): ReactionMechanism {
               direction: [1, 0, 0],
               size: [0.46, 1.12],
               phase: 1,
-              opacity: 0.34 * (1 - smoothstep(0.35, 0.72, t))
+              opacity: 0.34 * (isBlocked ? 1 : 1 - smoothstep(0.35, 0.72, t))
             }
           ];
         }
       }
     ],
+    planeGuides: isBlocked
+      ? []
+      : [
+          {
+            label: 'Mặt phẳng xích đạo 5 phối trí (TS)',
+            center: cPos,
+            normal: () => [1, 0, 0],
+            radius: 2.0,
+            opacity: (t) => 0.22 * Math.exp(-Math.pow((t - tsT) / 0.2, 2))
+          }
+        ],
     trajectoryGuides: [
       {
         from: nuPos,
         to: lgPos,
-        opacity: (t) => 0.45 * (1 - smoothstep(0.75, 1, t))
+        opacity: (t) => (isBlocked ? 0.42 : 0.45 * (1 - smoothstep(0.75, 1, t)))
       }
     ],
     readouts: [
       {
         id: 'r_nu',
         label: `d(${nu.element}···C)`,
+        shortLabel: `${nu.element}···C`,
         kind: 'distance',
         atomIds: ['nu_atom', 'c_star'],
-        highlightNote: `Tạo liên kết mới → ${nu.bondLen.toFixed(2)} Å`,
-        unit: 'Å'
+        highlightNote: isBlocked
+          ? 'Bị đẩy lùi bởi vỏ vdW (không thể tiến gần tạo liên kết)'
+          : `Tạo liên kết mới → ${nu.bondLen.toFixed(2)} Å`,
+        unit: 'Å',
+        showIn3D: true
       },
       {
         id: 'r_lg',
         label: `d(C···${recipe.leaving})`,
+        shortLabel: `C···${recipe.leaving}`,
         kind: 'distance',
         atomIds: ['c_star', 'lg'],
-        highlightNote: `Đứt liên kết từ ${lg.bondLen.toFixed(2)} Å`,
-        unit: 'Å'
+        highlightNote: isBlocked
+          ? `Liên kết C–${recipe.leaving} giữ nguyên (${lg.bondLen.toFixed(2)} Å)`
+          : `Đứt liên kết từ ${lg.bondLen.toFixed(2)} Å`,
+        unit: 'Å',
+        showIn3D: true
       },
       {
         id: 'r_ang',
         label: `∠${nu.element}–C–${recipe.leaving}`,
+        shortLabel: `∠${nu.element}–C–${recipe.leaving}`,
         kind: 'angle',
         atomIds: ['nu_atom', 'c_star', 'lg'],
-        highlightNote: 'Tấn công phía sau 180°',
-        unit: '°'
+        highlightNote: 'Trục tấn công phía sau 180°',
+        unit: '°',
+        showIn3D: true
       }
     ],
-    stages: [
-      {
-        t: 0,
-        name: 'Chất đầu',
-        shortName: 'Chất đầu',
-        hybridization: `C trung tâm sp³ (109.5°) · ${sub.stereoNote}`,
-        stereochemistry: `${nu.formula} + ${reactantName}`,
-        explanation: `Tác nhân ${nu.formula} tiếp cận từ góc 180° đối diện liên kết C–${recipe.leaving}.`
-      },
-      {
-        t: tsT,
-        name: 'Trạng thái chuyển tiếp ‡',
-        shortName: 'TS ‡',
-        hybridization: `C trung tâm sp² phẳng · Ea = +${ea} kJ/mol`,
-        stereochemistry: isIdentity
-          ? 'Trạng thái chuyển tiếp đối xứng tuyệt đối (ΔH = 0 kJ/mol)'
-          : `Liên kết ${nu.element}···C và C···${recipe.leaving} cùng tồn tại một phần`,
-        explanation:
-          recipe.substrate === 'tbutyl'
-            ? 'Ba nhóm CH₃ va chạm mạnh với tác nhân đang tiến vào (bật Vỏ vdW để thấy rõ), làm hàng rào năng lượng tăng vọt lên +180 kJ/mol.'
-            : `Năng lượng hoạt hoá phụ thuộc đồng thời vào độ cồng kềnh của ${sub.name}, lực nucleophile ${nu.formula} và khả năng xuất của ${recipe.leaving}⁻.`
-      },
-      {
-        t: 1,
-        name: 'Sản phẩm',
-        shortName: 'Sản phẩm',
-        hybridization: `C trung tâm sp³ nghịch đảo · ΔH = ${deltaH} kJ/mol`,
-        stereochemistry: `${productName} + ${recipe.leaving}⁻`,
-        explanation: `Quá trình lật dù hoàn tất, liên kết mới C–${nu.element} (${nu.bondLen} Å) hình thành bền vững.`
-      }
-    ],
+    stages: isBlocked
+      ? [
+          {
+            t: 0,
+            name: 'Chất đầu (bậc 3)',
+            shortName: 'Chất đầu',
+            hybridization: `C (3°) tứ diện · ${sub.stereoNote}`,
+            stereochemistry: `${nu.formula} + ${reactantName}`,
+            explanation: `Tác nhân ${nu.formula} hướng dọc trục 180° về phía sau liên kết C–${recipe.leaving}, nhưng ba nhóm CH₃ che kín tâm carbon.`
+          },
+          {
+            t: tsT,
+            name: 'Va chạm lập thể (Khóa)',
+            shortName: 'Cản trở vdW',
+            hybridization: 'Án ngữ không gian cực mạnh — không thể tạo TS 5 phối trí',
+            stereochemistry: 'Vỏ Van der Waals của 3 nhóm CH₃ chặn lối tiếp cận',
+            explanation:
+              'Bật Vỏ vdW để thấy 3 nhóm CH₃ tạo bức tường không gian ngăn cản hoàn toàn tấn công 180°. Tác nhân buộc phải bật ngược trở ra (trong thực tế hệ bậc 3 ưu tiên E2 hoặc SN1 tùy điều kiện).'
+          },
+          {
+            t: 1,
+            name: 'Bật ngược (Không phản ứng SN2)',
+            shortName: 'Không phản ứng',
+            hybridization: `C (3°) giữ nguyên cấu trúc tứ diện ban đầu`,
+            stereochemistry: `${nu.formula} + ${reactantName} (không đổi)`,
+            explanation: `Liên kết C–${recipe.leaving} không bị phá vỡ và không tạo sản phẩm SN2.`
+          }
+        ]
+      : [
+          {
+            t: 0,
+            name: 'Chất đầu',
+            shortName: 'Chất đầu',
+            hybridization: `C trung tâm tứ diện (109.5°) · ${sub.stereoNote}`,
+            stereochemistry: `${nu.formula} + ${reactantName}`,
+            explanation: `Tác nhân ${nu.formula} tiếp cận từ góc 180° đối diện liên kết C–${recipe.leaving}.`
+          },
+          {
+            t: tsT,
+            name: 'Trạng thái chuyển tiếp ‡',
+            shortName: 'TS ‡',
+            hybridization: 'C trung tâm 5 phối trí (3 nhóm xích đạo phẳng)',
+            stereochemistry: isIdentity
+              ? 'Trạng thái chuyển tiếp đối xứng tuyệt đối (ΔE = 0)'
+              : `Liên kết ${nu.element}···C và C···${recipe.leaving} cùng tồn tại một phần`,
+            explanation: `Độ cao hàng rào định tính phụ thuộc vào độ cồng kềnh của ${sub.name}, lực nucleophile ${nu.formula}, khả năng xuất của ${recipe.leaving}⁻ và dung môi.`
+          },
+          {
+            t: 1,
+            name: 'Sản phẩm',
+            shortName: 'Sản phẩm',
+            hybridization: 'C trung tâm tứ diện (109.5°)',
+            stereochemistry: sub.isChiral
+              ? `${productName} + ${recipe.leaving}⁻ (nghịch đảo không gian Walden)`
+              : `${productName} + ${recipe.leaving}⁻`,
+            explanation: `Quá trình lật dù hoàn tất, liên kết mới C–${nu.element} (${nu.bondLen} Å) hình thành bền vững.`
+          }
+        ],
     energy: {
-      curve: reactionEnergyCurve(ea, deltaH, tsT),
-      ea,
-      deltaH,
+      curve: isBlocked ? blockedEnergyCurve : reactionEnergyCurve(relEa, relDeltaH, tsT),
+      ea: relEa,
+      deltaH: relDeltaH,
       tsT,
+      qualitative: true,
+      blocked: isBlocked,
       reactantLabel: `${nu.formula} + R${recipe.leaving}`,
-      tsLabel: `[${nu.element}···C···${recipe.leaving}]‡`,
-      productLabel: `R${nu.productSuffix} + ${recipe.leaving}⁻`
+      tsLabel: isBlocked ? 'Va chạm lập thể' : `[${nu.element}···C···${recipe.leaving}]‡`,
+      productLabel: isBlocked ? 'Bật ngược (↛)' : `R${nu.productSuffix} + ${recipe.leaving}⁻`
+    },
+    provenance: {
+      origin: 'illustrated',
+      labelVi: 'Mô hình minh hoạ định tính',
+      labelEn: 'Qualitative illustrated model'
     }
   };
 }

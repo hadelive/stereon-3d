@@ -7,6 +7,7 @@ import {
   Orbit,
   PenTool,
   RotateCcw,
+  Ruler,
   Tag,
   Upload
 } from 'lucide-react';
@@ -30,6 +31,7 @@ import { ReactionRuler } from './components/ReactionRuler';
 import { AtomInspectorChip } from './components/AtomInspectorChip';
 import { Mechanism2DCard } from './components/Mechanism2DCard';
 import { AnnotationOverlay } from './components/AnnotationOverlay';
+import { StudioErrorBoundary } from './components/StudioErrorBoundary';
 import { Locale, REACTION_TRANSLATIONS, ReactionLocaleText, UI_STRINGS } from './i18n';
 
 const VseprStudio = lazy(() =>
@@ -49,6 +51,7 @@ function readInitialUrlState(): {
   rxnId: string;
   lang: Locale;
   present: boolean;
+  sn2: Sn2Recipe;
 } {
   const params = new URLSearchParams(window.location.search);
   const modeParam = params.get('mode');
@@ -61,7 +64,19 @@ function readInitialUrlState(): {
   const langParam = params.get('lang');
   const lang: Locale = langParam === 'en' ? 'en' : 'vi';
   const present = params.get('view') === 'present';
-  return { mode, rxnId, lang, present };
+
+  const subP = params.get('sub');
+  const lgP = params.get('lg');
+  const nuP = params.get('nu');
+  const substrate: Sn2SubstrateId =
+    subP === 'methyl' || subP === 'ethyl' || subP === 'secbutyl' || subP === 'tbutyl'
+      ? subP
+      : 'secbutyl';
+  const leaving: Sn2LeavingId = lgP === 'Cl' || lgP === 'Br' || lgP === 'I' ? lgP : 'Br';
+  const nucleophile: Sn2NucleophileId =
+    nuP === 'OH' || nuP === 'CN' || nuP === 'SH' || nuP === 'I' ? nuP : 'OH';
+
+  return { mode, rxnId, lang, present, sn2: { substrate, leaving, nucleophile } };
 }
 
 const DEFAULT_IRC_MECHANISM = parseMultiFrameXyzTrajectory(SAMPLE_HCN_HNC_XYZ, 'HCN ⇌ HNC');
@@ -74,13 +89,8 @@ export const App: React.FC = () => {
   const [drawMode, setDrawMode] = useState<boolean>(false);
   const [clearDrawSignal, setClearDrawSignal] = useState<number>(0);
 
-  // Reaction studio state
   const [reactionId, setReactionId] = useState<string>(initial.rxnId);
-  const [sn2Recipe, setSn2Recipe] = useState<Sn2Recipe>({
-    substrate: 'secbutyl',
-    leaving: 'Br',
-    nucleophile: 'OH'
-  });
+  const [sn2Recipe, setSn2Recipe] = useState<Sn2Recipe>(initial.sn2);
   const [ircReaction, setIrcReaction] = useState<ReactionMechanism>(DEFAULT_IRC_MECHANISM);
   const [ircError, setIrcError] = useState<string | null>(null);
   const ircInputRef = useRef<HTMLInputElement | null>(null);
@@ -89,7 +99,8 @@ export const App: React.FC = () => {
   const [playing, setPlaying] = useState<boolean>(false);
   const [showOrbitals, setShowOrbitals] = useState<boolean>(true);
   const [showLabels, setShowLabels] = useState<boolean>(true);
-  const [showVdw, setShowVdw] = useState<boolean>(false);
+  const [showRulers, setShowRulers] = useState<boolean>(true);
+  const [showVdw, setShowVdw] = useState<boolean>(initial.sn2.substrate === 'tbutyl');
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('default');
   const [selectedAtomId, setSelectedAtomId] = useState<string | null>(null);
   const [resetSignal, setResetSignal] = useState<number>(0);
@@ -110,29 +121,47 @@ export const App: React.FC = () => {
         title:
           locale === 'vi'
             ? ircReaction.vietnameseTitle
-            : `${ircReaction.shortTitle} (Quantum .xyz IRC Trajectory)`,
-        category: locale === 'vi' ? 'Quỹ đạo lượng tử IRC' : 'Quantum IRC Trajectory',
+            : `${ircReaction.shortTitle} (.xyz Trajectory)`,
+        category: locale === 'vi' ? 'Quỹ đạo .xyz' : '.xyz Trajectory',
         summary: ircReaction.summary,
         keyInsight: ircReaction.keyInsight,
-        stageNames: locale === 'vi' ? ['Chất đầu', 'TS ‡', 'Sản phẩm'] : ['Reactant', 'TS ‡', 'Product']
+        stageNames: [
+          ircReaction.stages[0]?.shortName ?? (locale === 'vi' ? 'Frame 1' : 'Frame 1'),
+          ircReaction.stages[1]?.shortName ?? (locale === 'vi' ? 'Đỉnh ΔE' : 'Peak ΔE'),
+          ircReaction.stages[2]?.shortName ?? (locale === 'vi' ? 'Cuối' : 'End')
+        ]
       }
     : REACTION_TRANSLATIONS[baseReaction.id][locale];
 
-  const playDirRef = useRef<1 | -1>(1);
   const tweenRafRef = useRef<number>(0);
 
-  // Sync shareable URL state
+  // Sync shareable URL state (including SN2 recipe)
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     params.set('mode', studioMode);
     params.set('lang', locale);
-    if (studioMode === 'reactions') params.set('rxn', isIrcMode ? 'irc' : baseReaction.id);
-    else params.delete('rxn');
+    if (studioMode === 'reactions') {
+      params.set('rxn', isIrcMode ? 'irc' : baseReaction.id);
+      if (!isIrcMode && baseReaction.id === 'sn2-walden') {
+        params.set('sub', sn2Recipe.substrate);
+        params.set('lg', sn2Recipe.leaving);
+        params.set('nu', sn2Recipe.nucleophile);
+      } else {
+        params.delete('sub');
+        params.delete('lg');
+        params.delete('nu');
+      }
+    } else {
+      params.delete('rxn');
+      params.delete('sub');
+      params.delete('lg');
+      params.delete('nu');
+    }
     if (presentMode) params.set('view', 'present');
     else params.delete('view');
     const nextUrl = `${window.location.pathname}?${params.toString()}`;
     window.history.replaceState(null, '', nextUrl);
-  }, [studioMode, locale, isIrcMode, baseReaction.id, presentMode]);
+  }, [studioMode, locale, isIrcMode, baseReaction.id, presentMode, sn2Recipe]);
 
   // Classroom keyboard shortcut: F toggles Classroom Presenter Mode
   useEffect(() => {
@@ -148,7 +177,7 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKey);
   }, [drawMode]);
 
-  // Smooth ping-pong playback along reaction coordinate t
+  // Forward reaction playback stops cleanly at product (t = 1) rather than implying reversibility
   useEffect(() => {
     if (!playing || studioMode !== 'reactions') return;
     let rafId = 0;
@@ -157,18 +186,19 @@ export const App: React.FC = () => {
     const tick = (now: number) => {
       const dt = Math.min(0.05, (now - last) / 1000);
       last = now;
+      let reachedEnd = false;
       setT((prev) => {
-        const next = prev + dt * 0.22 * playDirRef.current;
+        const next = prev + dt * 0.22;
         if (next >= 1) {
-          playDirRef.current = -1;
+          reachedEnd = true;
           return 1;
-        }
-        if (next <= 0) {
-          playDirRef.current = 1;
-          return 0;
         }
         return next;
       });
+      if (reachedEnd) {
+        setPlaying(false);
+        return;
+      }
       rafId = requestAnimationFrame(tick);
     };
 
@@ -199,10 +229,9 @@ export const App: React.FC = () => {
   const handleSelectReaction = (id: string) => {
     cancelAnimationFrame(tweenRafRef.current);
     setPlaying(false);
-    playDirRef.current = 1;
     setSelectedAtomId(null);
     setCameraPreset('default');
-    setShowVdw(false);
+    setShowVdw(id === 'sn2-walden' && sn2Recipe.substrate === 'tbutyl');
     setIrcError(null);
     setReactionId(id);
     setT(0.18);
@@ -216,7 +245,7 @@ export const App: React.FC = () => {
       const next = { ...prev, ...patch };
       if (patch.substrate === 'tbutyl') {
         setShowVdw(true);
-        setT(0.28);
+        setT(0.35);
       } else if (patch.substrate) {
         setShowVdw(false);
       }
@@ -367,373 +396,383 @@ export const App: React.FC = () => {
         </div>
       </header>
 
-      {studioMode === 'reactions' && (
-        <main className={`studio-layout ${presentMode ? 'is-presenting' : ''}`}>
-          <section className="studio-stage" aria-label={strings.studioReactions}>
-            <div className="viewport-canvas-region">
-              <MoleculeViewer3D
-                reaction={reaction}
-                t={t}
-                showOrbitals={!isIrcMode && showOrbitals}
-                showLabels={showLabels}
-                showGuides={true}
-                showVdw={showVdw}
-                autoRotate={false}
-                cameraPreset={cameraPreset}
-                selectedAtomId={selectedAtomId}
-                onSelectAtom={setSelectedAtomId}
-                resetSignal={resetSignal}
-              />
-
-              {/* Quiet floating top-left: reaction selector + live equation */}
-              <div className="stage-float-tl">
-                <nav className="float-index" aria-label="Reactions">
-                  {REACTIONS.map((item) => {
-                    const active = !isIrcMode && item.id === baseReaction.id;
-                    const itemText = REACTION_TRANSLATIONS[item.id][locale];
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        className={`float-tab ${active ? 'is-active' : ''}`}
-                        aria-current={active ? 'page' : undefined}
-                        onClick={() => handleSelectReaction(item.id)}
-                      >
-                        <span className="index-num">{item.index}</span>
-                        <span>{itemText.shortTitle}</span>
-                      </button>
-                    );
-                  })}
-                  <button
-                    type="button"
-                    className={`float-tab ${isIrcMode ? 'is-active' : ''}`}
-                    aria-current={isIrcMode ? 'page' : undefined}
-                    onClick={() => handleSelectReaction('irc')}
-                  >
-                    <span className="index-num">XYZ</span>
-                    <span>{locale === 'vi' ? 'IRC' : 'IRC'}</span>
-                  </button>
-                </nav>
-                <div className="float-equation">{reaction.equation}</div>
-              </div>
-
-              {/* Quiet floating top-right instrument controls */}
-              <div className="stage-float-tr" role="toolbar">
-                {!isIrcMode && (
-                  <button
-                    type="button"
-                    className={`hud-btn ${showOrbitals ? 'is-active' : ''}`}
-                    aria-pressed={showOrbitals}
-                    onClick={() => setShowOrbitals((v) => !v)}
-                  >
-                    <Orbit size={14} aria-hidden="true" />
-                    <span>{strings.orbitals}</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className={`hud-btn ${showVdw ? 'is-active' : ''}`}
-                  aria-pressed={showVdw}
-                  onClick={() => setShowVdw((v) => !v)}
-                >
-                  <Layers size={14} aria-hidden="true" />
-                  <span>{strings.vdwShell}</span>
-                </button>
-                <button
-                  type="button"
-                  className={`hud-btn ${showLabels ? 'is-active' : ''}`}
-                  aria-pressed={showLabels}
-                  onClick={() => setShowLabels((v) => !v)}
-                >
-                  <Tag size={14} aria-hidden="true" />
-                  <span>{strings.labels}</span>
-                </button>
-                {!isIrcMode && (
-                  <button
-                    type="button"
-                    className={`hud-btn ${cameraPreset === 'newman' ? 'is-active' : ''}`}
-                    onClick={() =>
-                      setCameraPreset((p) => (p === 'newman' ? 'default' : 'newman'))
-                    }
-                  >
-                    <Eye size={14} aria-hidden="true" />
-                    <span>{strings.cameraNewman}</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="hud-btn"
-                  aria-label={strings.resetView}
-                  title={strings.resetView}
-                  onClick={() => {
-                    setCameraPreset('default');
-                    setResetSignal((n) => n + 1);
-                  }}
-                >
-                  <RotateCcw size={13} aria-hidden="true" />
-                </button>
-              </div>
-
-              {annotationLayer}
-
-              {selectedAtomId ? (
-                <AtomInspectorChip
+      <StudioErrorBoundary locale={locale} resetKey={`${studioMode}-${reaction.id}`}>
+        {studioMode === 'reactions' && (
+          <main className={`studio-layout ${presentMode ? 'is-presenting' : ''}`}>
+            <section className="studio-stage" aria-label={strings.studioReactions}>
+              <div className="viewport-canvas-region">
+                <MoleculeViewer3D
                   reaction={reaction}
-                  atomId={selectedAtomId}
                   t={t}
-                  onClose={() => setSelectedAtomId(null)}
+                  showOrbitals={!isIrcMode && showOrbitals}
+                  showLabels={showLabels}
+                  showGuides={true}
+                  showRulers={showRulers}
+                  showVdw={showVdw}
+                  autoRotate={false}
+                  cameraPreset={cameraPreset}
+                  selectedAtomId={selectedAtomId}
+                  onSelectAtom={setSelectedAtomId}
+                  resetSignal={resetSignal}
                 />
-              ) : (
-                <div className="canvas-whisper">{strings.canvasWhisper}</div>
-              )}
 
-              <div className="bond-key">
-                <span className="bond-key-item">
-                  <span className="bond-line bond-line--forming" aria-hidden="true" />
-                  {strings.forming}
-                </span>
-                <span className="bond-key-item">
-                  <span className="bond-line bond-line--breaking" aria-hidden="true" />
-                  {strings.breaking}
-                </span>
-              </div>
-            </div>
-
-            <ReactionRuler
-              reaction={reaction}
-              stageLabels={localized.stageNames}
-              strings={strings}
-              t={t}
-              playing={playing}
-              onTogglePlay={() => {
-                if (!playing && t >= 0.99) {
-                  playDirRef.current = 1;
-                  setT(0);
-                }
-                setPlaying((p) => !p);
-              }}
-              onReset={() => {
-                cancelAnimationFrame(tweenRafRef.current);
-                setPlaying(false);
-                playDirRef.current = 1;
-                setT(0);
-              }}
-              onChangeT={handleScrub}
-            />
-          </section>
-
-          {!presentMode && (
-            <aside className="monograph-rail monograph-rail--lean">
-              <div className="monograph-header">
-                <h1 className="monograph-title">{localized.title}</h1>
-              </div>
-
-              {/* 48-Combination Generalized SN2 Composer */}
-              {!isIrcMode && baseReaction.id === 'sn2-walden' && (
-                <section className="monograph-section">
-                  <div className="section-head-row">
-                    <h2 className="section-heading">
-                      {locale === 'vi' ? 'Tự phối phản ứng SN2 (48 tổ hợp)' : 'Custom SN2 Composer (48 pairs)'}
-                    </h2>
-                  </div>
-
-                  <div className="composer-grid">
-                    <div className="composer-row">
-                      <span className="composer-label">{locale === 'vi' ? 'Cơ chất' : 'R'}</span>
-                      <div className="composer-chips" role="group">
-                        {(
-                          [
-                            ['methyl', 'CH₃'],
-                            ['ethyl', 'Et'],
-                            ['secbutyl', '2-Bu'],
-                            ['tbutyl', 't-Bu']
-                          ] as Array<[Sn2SubstrateId, string]>
-                        ).map(([id, lbl]) => (
-                          <button
-                            key={id}
-                            type="button"
-                            className={`mini-chip ${sn2Recipe.substrate === id ? 'is-active' : ''}`}
-                            onClick={() => handleUpdateSn2({ substrate: id })}
-                          >
-                            {lbl}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="composer-row">
-                      <span className="composer-label">{locale === 'vi' ? 'Nhóm xuất' : 'LG'}</span>
-                      <div className="composer-chips" role="group">
-                        {(['Cl', 'Br', 'I'] as Sn2LeavingId[]).map((lg) => (
-                          <button
-                            key={lg}
-                            type="button"
-                            className={`mini-chip ${sn2Recipe.leaving === lg ? 'is-active' : ''}`}
-                            onClick={() => handleUpdateSn2({ leaving: lg })}
-                          >
-                            –{lg}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="composer-row">
-                      <span className="composer-label">{locale === 'vi' ? 'Tác nhân' : 'Nu⁻'}</span>
-                      <div className="composer-chips" role="group">
-                        {(
-                          [
-                            ['OH', 'HO⁻'],
-                            ['CN', 'CN⁻'],
-                            ['SH', 'HS⁻'],
-                            ['I', 'I⁻']
-                          ] as Array<[Sn2NucleophileId, string]>
-                        ).map(([id, lbl]) => (
-                          <button
-                            key={id}
-                            type="button"
-                            className={`mini-chip ${sn2Recipe.nucleophile === id ? 'is-active' : ''}`}
-                            onClick={() => handleUpdateSn2({ nucleophile: id })}
-                          >
-                            {lbl}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                </section>
-              )}
-
-              {/* Quantum Multi-Frame XYZ IRC Loader */}
-              {isIrcMode && (
-                <section className="monograph-section">
-                  <h2 className="section-heading">
-                    {locale === 'vi'
-                      ? 'Nạp quỹ đạo IRC từ xTB / ORCA / Gaussian'
-                      : 'Load Multi-Frame .xyz (xTB / ORCA / Gaussian)'}
-                  </h2>
-                  <p className="body-copy-sm">
-                    {locale === 'vi'
-                      ? 'Tự động nội suy 60fps mọi khung tọa độ .xyz, nhận diện liên kết đang đứt/tạo và đọc năng lượng Hartree → kJ/mol.'
-                      : 'Interpolates any multi-frame .xyz trajectory at 60fps, auto-detects forming/breaking bonds, and plots Hartree energies in kJ/mol.'}
-                  </p>
-                  <div className="upload-row">
-                    <input
-                      ref={ircInputRef}
-                      type="file"
-                      accept=".xyz"
-                      className="sr-only"
-                      onChange={handleIrcFileUpload}
-                    />
+                <div className="stage-float-tl">
+                  <nav className="float-index" aria-label="Reactions">
+                    {REACTIONS.map((item) => {
+                      const active = !isIrcMode && item.id === baseReaction.id;
+                      const itemText = REACTION_TRANSLATIONS[item.id][locale];
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          className={`float-tab ${active ? 'is-active' : ''}`}
+                          aria-current={active ? 'page' : undefined}
+                          onClick={() => handleSelectReaction(item.id)}
+                        >
+                          <span className="index-num">{item.index}</span>
+                          <span>{itemText.shortTitle}</span>
+                        </button>
+                      );
+                    })}
                     <button
                       type="button"
-                      className="btn-vermilion"
-                      onClick={() => ircInputRef.current?.click()}
+                      className={`float-tab ${isIrcMode ? 'is-active' : ''}`}
+                      aria-current={isIrcMode ? 'page' : undefined}
+                      onClick={() => handleSelectReaction('irc')}
                     >
-                      <Upload size={14} aria-hidden="true" />
-                      <span>{locale === 'vi' ? 'Mở file .xyz' : 'Open .xyz'}</span>
+                      <span className="index-num">XYZ</span>
+                      <span>IRC</span>
                     </button>
+                  </nav>
+                  <div className="float-equation">{reaction.equation}</div>
+                </div>
+
+                <div className="stage-float-tr" role="toolbar">
+                  <button
+                    type="button"
+                    className={`hud-btn ${showRulers ? 'is-active' : ''}`}
+                    aria-pressed={showRulers}
+                    onClick={() => setShowRulers((v) => !v)}
+                  >
+                    <Ruler size={14} aria-hidden="true" />
+                    <span>{locale === 'vi' ? 'Đo 3D' : '3D Rulers'}</span>
+                  </button>
+                  {!isIrcMode && (
                     <button
                       type="button"
-                      className="segment-btn"
-                      onClick={() => {
-                        setIrcReaction(DEFAULT_IRC_MECHANISM);
-                        setIrcError(null);
-                        setT(0.15);
-                      }}
+                      className={`hud-btn ${showOrbitals ? 'is-active' : ''}`}
+                      aria-pressed={showOrbitals}
+                      onClick={() => setShowOrbitals((v) => !v)}
                     >
-                      {locale === 'vi' ? 'Mẫu HCN ⇌ HNC' : 'Sample HCN ⇌ HNC'}
+                      <Orbit size={14} aria-hidden="true" />
+                      <span>{strings.orbitals}</span>
                     </button>
-                  </div>
-                  {ircError && <p className="error-inline">{ircError}</p>}
-                </section>
-              )}
+                  )}
+                  <button
+                    type="button"
+                    className={`hud-btn ${showVdw ? 'is-active' : ''}`}
+                    aria-pressed={showVdw}
+                    onClick={() => setShowVdw((v) => !v)}
+                  >
+                    <Layers size={14} aria-hidden="true" />
+                    <span>{strings.vdwShell}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`hud-btn ${showLabels ? 'is-active' : ''}`}
+                    aria-pressed={showLabels}
+                    onClick={() => setShowLabels((v) => !v)}
+                  >
+                    <Tag size={14} aria-hidden="true" />
+                    <span>{strings.labels}</span>
+                  </button>
+                  {!isIrcMode && (
+                    <button
+                      type="button"
+                      className={`hud-btn ${cameraPreset === 'newman' ? 'is-active' : ''}`}
+                      onClick={() =>
+                        setCameraPreset((p) => (p === 'newman' ? 'default' : 'newman'))
+                      }
+                    >
+                      <Eye size={14} aria-hidden="true" />
+                      <span>{strings.cameraNewman}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="hud-btn"
+                    aria-label={strings.resetView}
+                    title={strings.resetView}
+                    onClick={() => {
+                      setCameraPreset('default');
+                      setResetSignal((n) => n + 1);
+                    }}
+                  >
+                    <RotateCcw size={13} aria-hidden="true" />
+                  </button>
+                </div>
 
-              {!isIrcMode && (
-                <Mechanism2DCard
-                  reactionId={reaction.id}
-                  locale={locale}
-                  t={t}
-                  heading={strings.mechanism2dHeading}
-                  sn2Labels={
-                    baseReaction.id === 'sn2-walden'
-                      ? {
-                          nu:
-                            sn2Recipe.nucleophile === 'OH'
-                              ? 'HO⁻'
-                              : sn2Recipe.nucleophile === 'CN'
-                                ? 'CN⁻'
-                                : sn2Recipe.nucleophile === 'SH'
-                                  ? 'HS⁻'
-                                  : 'I⁻',
-                          nuLeftBond:
-                            sn2Recipe.nucleophile === 'OH'
-                              ? 'HO'
-                              : sn2Recipe.nucleophile === 'CN'
-                                ? 'NC'
-                                : sn2Recipe.nucleophile === 'SH'
-                                  ? 'HS'
-                                  : 'I',
-                          lg: sn2Recipe.leaving
-                        }
-                      : undefined
-                  }
-                  onAnimateTo={animateToT}
-                />
-              )}
+                {annotationLayer}
 
-              <EnergyDiagram
+                {selectedAtomId ? (
+                  <AtomInspectorChip
+                    reaction={reaction}
+                    atomId={selectedAtomId}
+                    locale={locale}
+                    t={t}
+                    onClose={() => setSelectedAtomId(null)}
+                  />
+                ) : (
+                  <div className="canvas-whisper">{strings.canvasWhisper}</div>
+                )}
+
+                <div className="bond-key">
+                  <span className="bond-key-item">
+                    <span className="bond-line bond-line--forming" aria-hidden="true" />
+                    {strings.forming}
+                  </span>
+                  <span className="bond-key-item">
+                    <span className="bond-line bond-line--breaking" aria-hidden="true" />
+                    {strings.breaking}
+                  </span>
+                </div>
+              </div>
+
+              <ReactionRuler
                 reaction={reaction}
+                stageLabels={localized.stageNames}
                 strings={strings}
                 t={t}
+                playing={playing}
+                onTogglePlay={() => {
+                  if (!playing && t >= 0.99) {
+                    setT(0);
+                  }
+                  setPlaying((p) => !p);
+                }}
+                onReset={() => {
+                  cancelAnimationFrame(tweenRafRef.current);
+                  setPlaying(false);
+                  setT(0);
+                }}
                 onChangeT={handleScrub}
               />
+            </section>
 
-              <GeometryPanel
-                reaction={reaction}
-                localized={localized}
-                locale={locale}
-                strings={strings}
-                t={t}
-                showOrbitals={!isIrcMode && showOrbitals}
-              />
-            </aside>
-          )}
-        </main>
-      )}
+            {!presentMode && (
+              <aside className="monograph-rail monograph-rail--lean">
+                <div className="monograph-header">
+                  <h1 className="monograph-title">{localized.title}</h1>
+                </div>
 
-      <Suspense
-        fallback={
-          <main className="studio-loading" role="status">
-            <span>{locale === 'vi' ? 'Đang mở phòng thí nghiệm 3D...' : 'Loading 3D studio...'}</span>
+                {!isIrcMode && baseReaction.id === 'sn2-walden' && (
+                  <section className="monograph-section">
+                    <div className="section-head-row">
+                      <h2 className="section-heading">
+                        {locale === 'vi' ? 'Tự phối phản ứng SN2 (48 tổ hợp)' : 'Custom SN2 Composer (48 pairs)'}
+                      </h2>
+                    </div>
+
+                    <div className="composer-grid">
+                      <div className="composer-row">
+                        <span className="composer-label">{locale === 'vi' ? 'Cơ chất' : 'R'}</span>
+                        <div className="composer-chips" role="group">
+                          {(
+                            [
+                              ['methyl', 'CH₃'],
+                              ['ethyl', 'Et'],
+                              ['secbutyl', '2-Bu'],
+                              ['tbutyl', 't-Bu']
+                            ] as Array<[Sn2SubstrateId, string]>
+                          ).map(([id, lbl]) => (
+                            <button
+                              key={id}
+                              type="button"
+                              className={`mini-chip ${sn2Recipe.substrate === id ? 'is-active' : ''}`}
+                              onClick={() => handleUpdateSn2({ substrate: id })}
+                            >
+                              {lbl}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="composer-row">
+                        <span className="composer-label">{locale === 'vi' ? 'Nhóm xuất' : 'LG'}</span>
+                        <div className="composer-chips" role="group">
+                          {(['Cl', 'Br', 'I'] as Sn2LeavingId[]).map((lg) => (
+                            <button
+                              key={lg}
+                              type="button"
+                              className={`mini-chip ${sn2Recipe.leaving === lg ? 'is-active' : ''}`}
+                              onClick={() => handleUpdateSn2({ leaving: lg })}
+                            >
+                              –{lg}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="composer-row">
+                        <span className="composer-label">{locale === 'vi' ? 'Tác nhân' : 'Nu⁻'}</span>
+                        <div className="composer-chips" role="group">
+                          {(
+                            [
+                              ['OH', 'HO⁻'],
+                              ['CN', 'CN⁻'],
+                              ['SH', 'HS⁻'],
+                              ['I', 'I⁻']
+                            ] as Array<[Sn2NucleophileId, string]>
+                          ).map(([id, lbl]) => (
+                            <button
+                              key={id}
+                              type="button"
+                              className={`mini-chip ${sn2Recipe.nucleophile === id ? 'is-active' : ''}`}
+                              onClick={() => handleUpdateSn2({ nucleophile: id })}
+                            >
+                              {lbl}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+                )}
+
+                {isIrcMode && (
+                  <section className="monograph-section">
+                    <h2 className="section-heading">
+                      {locale === 'vi'
+                        ? 'Nạp quỹ đạo đa khung .xyz (xTB / ORCA / Gaussian)'
+                        : 'Load Multi-Frame .xyz (xTB / ORCA / Gaussian)'}
+                    </h2>
+                    <p className="body-copy-sm">
+                      {locale === 'vi'
+                        ? 'Nội suy mượt mọi khung tọa độ .xyz, giữ nguyên ký hiệu nguyên tố, ước lượng liên kết theo bán kính cộng hoá trị và chỉ vẽ năng lượng khi tệp có dữ liệu thật.'
+                        : 'Interpolates multi-frame .xyz coordinates, preserves all element symbols, infers bonds from covalent radii, and plots energies only when present in the file.'}
+                    </p>
+                    <div className="upload-row">
+                      <input
+                        ref={ircInputRef}
+                        type="file"
+                        accept=".xyz"
+                        className="sr-only"
+                        onChange={handleIrcFileUpload}
+                      />
+                      <button
+                        type="button"
+                        className="btn-vermilion"
+                        onClick={() => ircInputRef.current?.click()}
+                      >
+                        <Upload size={14} aria-hidden="true" />
+                        <span>{locale === 'vi' ? 'Mở file .xyz' : 'Open .xyz'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="segment-btn"
+                        onClick={() => {
+                          setIrcReaction(DEFAULT_IRC_MECHANISM);
+                          setIrcError(null);
+                          setT(0.15);
+                        }}
+                      >
+                        {locale === 'vi' ? 'Mẫu HCN ⇌ HNC' : 'Sample HCN ⇌ HNC'}
+                      </button>
+                    </div>
+                    {ircError && <p className="error-inline">{ircError}</p>}
+                  </section>
+                )}
+
+                {!isIrcMode && (
+                  <Mechanism2DCard
+                    reactionId={reaction.id}
+                    locale={locale}
+                    t={t}
+                    tsT={reaction.energy.tsT}
+                    blocked={reaction.energy.blocked}
+                    heading={strings.mechanism2dHeading}
+                    sn2Labels={
+                      baseReaction.id === 'sn2-walden'
+                        ? {
+                            nu:
+                              sn2Recipe.nucleophile === 'OH'
+                                ? 'HO⁻'
+                                : sn2Recipe.nucleophile === 'CN'
+                                  ? 'CN⁻'
+                                  : sn2Recipe.nucleophile === 'SH'
+                                    ? 'HS⁻'
+                                    : 'I⁻',
+                            nuLeftBond:
+                              sn2Recipe.nucleophile === 'OH'
+                                ? 'HO'
+                                : sn2Recipe.nucleophile === 'CN'
+                                  ? 'NC'
+                                  : sn2Recipe.nucleophile === 'SH'
+                                    ? 'HS'
+                                    : 'I',
+                            lg: sn2Recipe.leaving
+                          }
+                        : undefined
+                    }
+                    onAnimateTo={animateToT}
+                  />
+                )}
+
+                <EnergyDiagram
+                  reaction={reaction}
+                  locale={locale}
+                  strings={strings}
+                  t={t}
+                  onChangeT={handleScrub}
+                />
+
+                <GeometryPanel
+                  reaction={reaction}
+                  localized={localized}
+                  locale={locale}
+                  strings={strings}
+                  t={t}
+                  showOrbitals={!isIrcMode && showOrbitals}
+                />
+              </aside>
+            )}
           </main>
-        }
-      >
-        {studioMode === 'vsepr' && (
-          <VseprStudio
-            locale={locale}
-            strings={strings}
-            presentMode={presentMode}
-            overlay={annotationLayer}
-          />
         )}
 
-        {studioMode === 'crystals' && (
-          <CrystalStudio
-            locale={locale}
-            strings={strings}
-            presentMode={presentMode}
-            overlay={annotationLayer}
-          />
-        )}
+        <Suspense
+          fallback={
+            <main className="studio-loading" role="status">
+              <span>{locale === 'vi' ? 'Đang mở phòng thí nghiệm 3D...' : 'Loading 3D studio...'}</span>
+            </main>
+          }
+        >
+          {studioMode === 'vsepr' && (
+            <VseprStudio
+              locale={locale}
+              strings={strings}
+              presentMode={presentMode}
+              overlay={annotationLayer}
+            />
+          )}
 
-        {studioMode === 'explore' && (
-          <MoleculeExplorer
-            locale={locale}
-            presentMode={presentMode}
-            overlay={annotationLayer}
-          />
-        )}
-      </Suspense>
+          {studioMode === 'crystals' && (
+            <CrystalStudio
+              locale={locale}
+              strings={strings}
+              presentMode={presentMode}
+              overlay={annotationLayer}
+            />
+          )}
+
+          {studioMode === 'explore' && (
+            <MoleculeExplorer
+              locale={locale}
+              presentMode={presentMode}
+              overlay={annotationLayer}
+            />
+          )}
+        </Suspense>
+      </StudioErrorBoundary>
     </div>
   );
 };

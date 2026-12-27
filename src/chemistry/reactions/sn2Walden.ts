@@ -1,22 +1,22 @@
 import { ReactionMechanism, Vec3 } from '../types';
 import {
-  addVec3,
   bezier3,
   lerp,
   methylHydrogens,
   reactionEnergyCurve,
   smootherstep,
-  smoothstep
+  smoothstep,
+  subVec3,
+  tetrahedralTriad
 } from '../math';
 
 /**
  * SN2 Walden Inversion: HO- + (R)-2-bromobutane -> (S)-butan-2-ol + Br-
  * Exact chiral handedness verified via signed volume determinant:
- * At t=0: (R)-2-bromobutane; at t=0.5: trigonal bipyramidal sp2 TS; at t=1: (S)-butan-2-ol.
+ * At t=0: (R)-2-bromobutane; at t=0.5: 5-coordinate trigonal bipyramidal TS; at t=1: (S)-butan-2-ol.
  */
 const cStarPos = (t: number): Vec3 => [lerp(0.08, -0.08, smootherstep(0, 1, t)), 0, 0];
 
-// Umbrella flip angle: cosine goes from -0.333 (109.5 deg toward -x) -> 0 (90 deg planar) -> +0.333 (109.5 deg toward +x)
 const umbrellaX = (t: number, bondLen: number): number => {
   const s = smootherstep(0, 1, t);
   const cosAngle = lerp(-0.3338, 0.3338, s);
@@ -36,7 +36,7 @@ const hCenterPos = (t: number): Vec3 => {
   return [c[0] + umbrellaX(t, len), c[1] + r, c[2]];
 };
 
-// Ethyl C1 at azimuth -150 deg (y = -0.5*r, z = -0.866*r) -> ensures (R) at t=0
+// Ethyl C1 at azimuth -150 deg (y = -0.5*r, z = -0.866*r) -> exact (R) at t=0
 const etC1Pos = (t: number): Vec3 => {
   const c = cStarPos(t);
   const len = 1.53;
@@ -44,11 +44,18 @@ const etC1Pos = (t: number): Vec3 => {
   return [c[0] + umbrellaX(t, len), c[1] - 0.5 * r, c[2] - 0.866 * r];
 };
 
-const etC2Pos = (t: number): Vec3 => {
-  const c1 = etC1Pos(t);
-  const s = smootherstep(0, 1, t);
-  return addVec3(c1, [lerp(-0.42, 0.42, s), -1.36, -0.58]);
-};
+// Exact tetrahedral C*-CH2-CH3 (109.5°, 1.53 Å) using continuous [1,0,0] reference frame
+const etC2Pos = (t: number): Vec3 =>
+  tetrahedralTriad(cStarPos(t), etC1Pos(t), 60, 1.53, [1, 0, 0], 109.5)[0];
+
+const etH1Pos = (t: number): Vec3 =>
+  tetrahedralTriad(cStarPos(t), etC1Pos(t), 60, 1.09, [1, 0, 0], 109.5)[1];
+
+const etH2Pos = (t: number): Vec3 =>
+  tetrahedralTriad(cStarPos(t), etC1Pos(t), 60, 1.09, [1, 0, 0], 109.5)[2];
+
+const et2H = (t: number): [Vec3, Vec3, Vec3] =>
+  methylHydrogens(etC1Pos(t), etC2Pos(t), 60, subVec3(cStarPos(t), etC1Pos(t)));
 
 // Methyl C at azimuth -30 deg (y = -0.5*r, z = +0.866*r)
 const meCPos = (t: number): Vec3 => {
@@ -59,7 +66,7 @@ const meCPos = (t: number): Vec3 => {
 };
 
 const oNuPos = (t: number): Vec3 =>
-  bezier3([-3.75, 0, 0], [-2.05, 0, 0], [-1.51, 0, 0], t);
+  bezier3([-3.75, 0, 0], [-2.05, 0, 0], [-1.51, 0, 0], t, 0.5);
 
 const hNuPos = (t: number): Vec3 => {
   const o = oNuPos(t);
@@ -67,7 +74,7 @@ const hNuPos = (t: number): Vec3 => {
 };
 
 const brPos = (t: number): Vec3 =>
-  bezier3([2.02, 0, 0], [2.42, 0, 0], [3.95, 0, 0], t);
+  bezier3([2.02, 0, 0], [2.42, 0, 0], [3.95, 0, 0], t, 0.5);
 
 export const sn2Walden: ReactionMechanism = {
   id: 'sn2-walden',
@@ -78,10 +85,10 @@ export const sn2Walden: ReactionMechanism = {
   equation: 'HO⁻ + (R)-2-bromobutane → (S)-butan-2-ol + Br⁻',
   category: 'Thế nucleophile',
   summary:
-    'Tác nhân nucleophile HO⁻ tấn công từ phía sau (180°) vào orbital phản liên kết σ*(C–Br), đẩy 3 nhóm thế lật ngược qua trạng thái chuyển tiếp lưỡng tháp tam giác sp².',
+    'Tác nhân nucleophile HO⁻ tấn công từ phía sau (180°) vào orbital phản liên kết σ*(C–Br), đẩy 3 nhóm thế lật ngược qua trạng thái chuyển tiếp 5 phối trí lưỡng tháp tam giác.',
   keyInsight:
     'Tấn công phía sau (backside attack) là bắt buộc vì thùy lớn của orbital LUMO σ*(C–Br) nằm đối diện liên kết C–Br, không bị mặt nút triệt tiêu và tránh lực đẩy tĩnh điện của Br.',
-  cameraPosition: [2.4, 2.2, 8.2],
+  cameraPosition: [2.4, 2.2, 8.6],
   cameraTarget: [0.1, -0.35, 0],
   atoms: [
     {
@@ -111,16 +118,16 @@ export const sn2Walden: ReactionMechanism = {
     { id: 'h_nu', element: 'H', pos: hNuPos },
     { id: 'h_c', element: 'H', label: 'H', role: 'hydrogen', pos: hCenterPos },
     { id: 'me_c', element: 'C', label: 'CH₃', role: 'spectator', pos: meCPos },
-    { id: 'me_h1', element: 'H', pos: (t) => methylHydrogens(cStarPos(t), meCPos(t), 15)[0] },
-    { id: 'me_h2', element: 'H', pos: (t) => methylHydrogens(cStarPos(t), meCPos(t), 15)[1] },
-    { id: 'me_h3', element: 'H', pos: (t) => methylHydrogens(cStarPos(t), meCPos(t), 15)[2] },
+    { id: 'me_h1', element: 'H', pos: (t) => methylHydrogens(cStarPos(t), meCPos(t), 15, [1, 0, 0])[0] },
+    { id: 'me_h2', element: 'H', pos: (t) => methylHydrogens(cStarPos(t), meCPos(t), 15, [1, 0, 0])[1] },
+    { id: 'me_h3', element: 'H', pos: (t) => methylHydrogens(cStarPos(t), meCPos(t), 15, [1, 0, 0])[2] },
     { id: 'et_c1', element: 'C', label: 'CH₂', role: 'spectator', pos: etC1Pos },
     { id: 'et_c2', element: 'C', label: 'CH₃', role: 'spectator', pos: etC2Pos },
-    { id: 'et_h1', element: 'H', pos: (t) => methylHydrogens(cStarPos(t), etC1Pos(t), 40)[0] },
-    { id: 'et_h2', element: 'H', pos: (t) => methylHydrogens(cStarPos(t), etC1Pos(t), 40)[1] },
-    { id: 'et2_h1', element: 'H', pos: (t) => methylHydrogens(etC1Pos(t), etC2Pos(t), 0)[0] },
-    { id: 'et2_h2', element: 'H', pos: (t) => methylHydrogens(etC1Pos(t), etC2Pos(t), 0)[1] },
-    { id: 'et2_h3', element: 'H', pos: (t) => methylHydrogens(etC1Pos(t), etC2Pos(t), 0)[2] }
+    { id: 'et_h1', element: 'H', pos: etH1Pos },
+    { id: 'et_h2', element: 'H', pos: etH2Pos },
+    { id: 'et2_h1', element: 'H', pos: (t) => et2H(t)[0] },
+    { id: 'et2_h2', element: 'H', pos: (t) => et2H(t)[1] },
+    { id: 'et2_h3', element: 'H', pos: (t) => et2H(t)[2] }
   ],
   bonds: [
     { id: 'b_oh', from: 'o_nu', to: 'h_nu', order: () => 1 },
@@ -183,7 +190,6 @@ export const sn2Walden: ReactionMechanism = {
         const fade = 1 - smoothstep(0.62, 0.96, t);
         const tsFactor = Math.exp(-Math.pow((t - 0.5) / 0.26, 2));
         return [
-          // Big backside lobe on C* (in-phase +1 with attacking HO-)
           {
             position: [c[0] - 0.06, c[1], c[2]],
             direction: [-1, 0, 0],
@@ -191,7 +197,6 @@ export const sn2Walden: ReactionMechanism = {
             phase: 1,
             opacity: 0.44 * fade
           },
-          // Opposite phase lobe on C* pointing toward Br (grows into symmetric 2p at TS)
           {
             position: [c[0] + 0.06, c[1], c[2]],
             direction: [1, 0, 0],
@@ -199,7 +204,6 @@ export const sn2Walden: ReactionMechanism = {
             phase: -1,
             opacity: 0.4 * fade
           },
-          // Outer antibonding lobe on Br (fades after TS)
           {
             position: [br[0] + 0.1, br[1], br[2]],
             direction: [1, 0, 0],
@@ -213,7 +217,7 @@ export const sn2Walden: ReactionMechanism = {
   ],
   planeGuides: [
     {
-      label: 'Mặt phẳng xích đạo sp² (TS)',
+      label: 'Mặt phẳng xích đạo 5 phối trí (TS)',
       center: cStarPos,
       normal: () => [1, 0, 0],
       radius: 2.0,
@@ -231,33 +235,40 @@ export const sn2Walden: ReactionMechanism = {
     {
       id: 'r_co',
       label: 'd(O···C*) đang hình thành',
+      shortLabel: 'O···C*',
       kind: 'distance',
       atomIds: ['o_nu', 'c_star'],
       highlightNote: 'Giảm từ 3.83 Å xuống 1.43 Å (liên kết C–O)',
-      unit: 'Å'
+      unit: 'Å',
+      showIn3D: true
     },
     {
       id: 'r_cbr',
       label: 'd(C*···Br) đang đứt gãy',
+      shortLabel: 'C*···Br',
       kind: 'distance',
       atomIds: ['c_star', 'br'],
       highlightNote: 'Giãn từ 1.94 Å qua 2.42 Å (TS) rồi tách hẳn',
-      unit: 'Å'
+      unit: 'Å',
+      showIn3D: true
     },
     {
       id: 'r_attack',
       label: 'Góc tấn công ∠O–C*–Br',
+      shortLabel: '∠O–C–Br',
       kind: 'angle',
       atomIds: ['o_nu', 'c_star', 'br'],
       highlightNote: 'Thẳng hàng 180° (tấn công phía sau)',
-      unit: '°'
+      unit: '°',
+      showIn3D: true
     },
     {
       id: 'r_pyr',
       label: 'Góc lật dù ∠H–C*–Br',
+      shortLabel: '∠H–C–Br',
       kind: 'angle',
       atomIds: ['h_c', 'c_star', 'br'],
-      highlightNote: '109.5° (sp³) → 90.0° (sp² phẳng) → 70.5° (nghịch đảo)',
+      highlightNote: '109.5° (sp³) → 90.0° (phẳng) → 70.5° (nghịch đảo)',
       unit: '°'
     }
   ],
@@ -266,7 +277,7 @@ export const sn2Walden: ReactionMechanism = {
       t: 0,
       name: 'Chất đầu (Reactants)',
       shortName: 'Chất đầu',
-      hybridization: 'C* lai hoá sp³ (tứ diện, 109.5°)',
+      hybridization: 'C* tứ diện (109.5°)',
       stereochemistry: '(R)-2-bromobutane',
       explanation:
         'Tâm bất đối C* có cấu hình (R). Cặp electron tự do của HO⁻ định hướng thẳng hàng 180° với liên kết C–Br để tiếp cận thùy lớn của orbital phản liên kết σ*(C–Br).'
@@ -275,19 +286,19 @@ export const sn2Walden: ReactionMechanism = {
       t: 0.5,
       name: 'Trạng thái chuyển tiếp ‡',
       shortName: 'TS ‡',
-      hybridization: 'C* lai hoá sp² (lưỡng tháp tam giác)',
-      stereochemistry: 'Ba nhóm H, CH₃, C₂H₅ đồng phẳng (120°)',
+      hybridization: 'C* 5 phối trí lưỡng tháp tam giác',
+      stereochemistry: 'Ba nhóm H, CH₃, C₂H₅ đồng phẳng xích đạo (120°)',
       explanation:
-        'Ở đỉnh năng lượng (Ea = 88 kJ/mol), liên kết O···C* mới hình thành một nửa trong khi C*···Br đứt một nửa. Cả O và Br đều mang điện tích âm riêng phần δ−; ba nhóm thế nằm phẳng trên mặt phẳng xích đạo.'
+        'Ở trạng thái chuyển tiếp 5 phối trí, liên kết O···C* mới hình thành một phần trong khi C*···Br đứt dần dọc trục 3 tâm – 4 electron (3c–4e); ba nhóm thế xích đạo nằm phẳng.'
     },
     {
       t: 1,
       name: 'Sản phẩm (Products)',
       shortName: 'Sản phẩm',
-      hybridization: 'C* lai hoá sp³ (tứ diện nghịch đảo)',
-      stereochemistry: '(S)-butan-2-ol (nghịch đảo 100%)',
+      hybridization: 'C* tứ diện nghịch đảo (109.5°)',
+      stereochemistry: '(S)-butan-2-ol (nghịch đảo Walden)',
       explanation:
-        'Hiệu ứng lật dù (Walden inversion) hoàn tất: tâm bất đối chuyển hoàn toàn từ (R) sang (S), ion Br⁻ tách ra dung dịch.'
+        'Hiệu ứng lật dù (Walden inversion) hoàn tất: cấu hình không gian tại tâm bất đối đảo ngược từ (R) sang (S), ion Br⁻ tách ra dung dịch.'
     }
   ],
   energy: {
@@ -295,14 +306,20 @@ export const sn2Walden: ReactionMechanism = {
     ea: 88,
     deltaH: -45,
     tsT: 0.5,
+    qualitative: true,
     reactantLabel: 'HO⁻ + (R)-RBr',
     tsLabel: '[HO···C*···Br]‡',
     productLabel: '(S)-ROH + Br⁻'
+  },
+  provenance: {
+    origin: 'illustrated',
+    labelVi: 'Mô hình minh hoạ định tính',
+    labelEn: 'Qualitative illustrated model'
   },
   reference: {
     domain: 'Hoá Hữu cơ · Phản ứng thế trên carbon no',
     principle: 'Tương tác orbital biên n → σ* & Nghịch đảo cấu hình Walden',
     bondTheoryNote:
-      'Tại trạng thái chuyển tiếp 5 phối trí, ba nhóm thế nằm phẳng nhờ ba liên kết sp², trong khi trục O···C*···Br tạo thành liên kết 3 tâm – 4 electron (3c–4e) dọc theo orbital 2p thuần túy.'
+      'Tại trạng thái chuyển tiếp 5 phối trí, ba nhóm thế xích đạo nằm đồng phẳng (120°) trong khi trục O···C*···Br tạo liên kết 3 tâm – 4 electron (3c–4e) dọc theo orbital 2p.'
   }
 };

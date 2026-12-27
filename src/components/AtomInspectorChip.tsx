@@ -1,12 +1,14 @@
 import React from 'react';
 import { X } from 'lucide-react';
 import { ReactionMechanism } from '../chemistry/types';
-import { ELEMENT_STYLES } from '../chemistry/elements';
+import { getReactionElementStyle } from '../chemistry/elements';
 import { distance3 } from '../chemistry/math';
+import { Locale } from '../i18n';
 
 interface AtomInspectorChipProps {
   reaction: ReactionMechanism;
   atomId: string;
+  locale: Locale;
   t: number;
   onClose: () => void;
 }
@@ -14,13 +16,14 @@ interface AtomInspectorChipProps {
 export const AtomInspectorChip: React.FC<AtomInspectorChipProps> = ({
   reaction,
   atomId,
+  locale,
   t,
   onClose
 }) => {
   const atom = reaction.atoms.find((a) => a.id === atomId);
   if (!atom) return null;
 
-  const style = ELEMENT_STYLES[atom.element];
+  const style = getReactionElementStyle(atom.element);
   const atomPos = atom.pos(t);
   const charge = atom.charge ? atom.charge(t) : null;
 
@@ -35,13 +38,27 @@ export const AtomInspectorChip: React.FC<AtomInspectorChipProps> = ({
       const bondDesc =
         ord < 0.88
           ? b.kind === 'breaking'
-            ? 'đang đứt'
+            ? locale === 'vi'
+              ? 'đang đứt'
+              : 'breaking'
             : b.kind === 'coordination'
-              ? 'phối trí'
-              : 'đang tạo'
-          : ord > 1.35
-            ? 'liên kết đôi'
-            : 'liên kết đơn';
+              ? locale === 'vi'
+                ? 'phối trí'
+                : 'coordination'
+              : locale === 'vi'
+                ? 'đang tạo'
+                : 'forming'
+          : ord >= 2.5
+            ? locale === 'vi'
+              ? 'liên kết ba'
+              : 'triple bond'
+            : ord > 1.35
+              ? locale === 'vi'
+                ? 'liên kết đôi'
+                : 'double bond'
+              : locale === 'vi'
+                ? 'liên kết đơn'
+                : 'single bond';
       return {
         id: b.id,
         partner: other.label ?? other.element,
@@ -52,7 +69,11 @@ export const AtomInspectorChip: React.FC<AtomInspectorChipProps> = ({
     .filter((x): x is NonNullable<typeof x> => Boolean(x));
 
   return (
-    <div className="atom-inspector" role="region" aria-label="Thông tin nguyên tử đang chọn">
+    <div
+      className="atom-inspector"
+      role="region"
+      aria-label={locale === 'vi' ? 'Thông tin nguyên tử đang chọn' : 'Selected atom details'}
+    >
       <div className="atom-inspector-head">
         <div className="atom-inspector-title">
           <span
@@ -61,14 +82,14 @@ export const AtomInspectorChip: React.FC<AtomInspectorChipProps> = ({
             aria-hidden="true"
           />
           <span className="atom-inspector-name">
-            {style.vietnameseName} ({atom.label ?? atom.element}
+            {locale === 'vi' ? style.vietnameseName : style.name} ({atom.label ?? atom.element}
             {charge ?? ''})
           </span>
         </div>
         <button
           type="button"
           className="inspector-close"
-          aria-label="Đóng thông tin nguyên tử"
+          aria-label={locale === 'vi' ? 'Đóng thông tin nguyên tử' : 'Close atom details'}
           onClick={onClose}
         >
           <X size={14} aria-hidden="true" />

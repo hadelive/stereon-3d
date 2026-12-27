@@ -50,21 +50,22 @@ export const GeometryPanel: React.FC<GeometryPanelProps> = ({
     }
   });
   const activeStage = reaction.stages[activeIdx];
-  const topThree = reaction.readouts.slice(0, 3);
+  const readouts = reaction.readouts.slice(0, 4);
 
   return (
     <>
-      {/* Lean 3-figure live telemetry strip */}
       <section className="monograph-section">
         <div className="section-head-row">
           <h2 className="section-heading">{strings.telemetryHeading}</h2>
-          <span className="stage-indicator">{localized.stageNames[activeIdx]}</span>
+          <span className="stage-indicator">
+            {localized.stageNames[activeIdx] ?? activeStage.shortName}
+          </span>
         </div>
 
-        <div className="compact-stats">
-          {topThree.map((r) => (
-            <div key={r.id} className="compact-stat">
-              <span className="compact-stat-key">{r.label.split(' ')[0]}</span>
+        <div className={`compact-stats ${readouts.length === 4 ? 'compact-stats--quad' : ''}`}>
+          {readouts.map((r) => (
+            <div key={r.id} className="compact-stat" title={r.highlightNote}>
+              <span className="compact-stat-key">{r.shortLabel ?? r.label}</span>
               <span className="compact-stat-val">
                 {measure(r.kind, r.atomIds)}
                 <span className="telemetry-unit">{r.unit}</span>
@@ -78,9 +79,16 @@ export const GeometryPanel: React.FC<GeometryPanelProps> = ({
           {' — '}
           {activeStage.stereochemistry}
         </p>
+
+        {reaction.provenance && (
+          <div className="provenance-row">
+            <span className="provenance-tag">
+              {locale === 'vi' ? reaction.provenance.labelVi : reaction.provenance.labelEn}
+            </span>
+          </div>
+        )}
       </section>
 
-      {/* Optional deep-dive disclosure so default viewport stays calm & zero-scroll */}
       <details className="details-disclosure">
         <summary className="details-summary">
           <span>
@@ -95,28 +103,32 @@ export const GeometryPanel: React.FC<GeometryPanelProps> = ({
           <p className="body-copy-sm">{localized.keyInsight}</p>
           <p className="body-copy-sm">{activeStage.explanation}</p>
 
-          <div className="phase-key">
-            <span className="phase-pair">
-              <span className="phase-circle phase-circle--pos" aria-hidden="true" />
-              {strings.phasePos}
-            </span>
-            <span className="phase-pair">
-              <span className="phase-circle phase-circle--neg" aria-hidden="true" />
-              {strings.phaseNeg}
-            </span>
-            <span className="muted-note">
-              ({showOrbitals ? strings.orbitalShown : strings.orbitalHidden})
-            </span>
-          </div>
-
-          <div className="orbital-notes">
-            {reaction.orbitals.map((orb) => (
-              <div key={orb.id} className="orbital-entry">
-                <div className="orbital-name">{orb.label}</div>
-                <p className="body-copy-sm">{orb.description}</p>
+          {reaction.orbitals.length > 0 && (
+            <>
+              <div className="phase-key">
+                <span className="phase-pair">
+                  <span className="phase-circle phase-circle--pos" aria-hidden="true" />
+                  {strings.phasePos}
+                </span>
+                <span className="phase-pair">
+                  <span className="phase-circle phase-circle--neg" aria-hidden="true" />
+                  {strings.phaseNeg}
+                </span>
+                <span className="muted-note">
+                  ({showOrbitals ? strings.orbitalShown : strings.orbitalHidden})
+                </span>
               </div>
-            ))}
-          </div>
+
+              <div className="orbital-notes">
+                {reaction.orbitals.map((orb) => (
+                  <div key={orb.id} className="orbital-entry">
+                    <div className="orbital-name">{orb.label}</div>
+                    <p className="body-copy-sm">{orb.description}</p>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
 
           <div className="citation">
             <span className="citation-book">{reaction.reference.domain}</span>

@@ -14,14 +14,15 @@ import {
  * Exact 180° dihedral between H_beta (on C3, pointing +y) and Br (on C2, pointing -y).
  * Methyl groups are staggered anti -> flattens smoothly into planar (E)-but-2-ene in xz plane.
  */
+const TS_T = 0.5;
 const c2Pos = (t: number): Vec3 => [lerp(0.77, 0.67, smootherstep(0, 1, t)), 0, 0];
 const c3Pos = (t: number): Vec3 => [lerp(-0.77, -0.67, smootherstep(0, 1, t)), 0, 0];
 
 const hBetaPos = (t: number): Vec3 =>
-  bezier3([-1.13, 1.03, 0], [-1.32, 1.48, 0], [-1.85, 2.55, 0], t);
+  bezier3([-1.13, 1.03, 0], [-1.32, 1.48, 0], [-1.85, 2.55, 0], t, TS_T);
 
 const oBasePos = (t: number): Vec3 =>
-  bezier3([-1.95, 3.2, 0], [-1.62, 2.68, 0], [-2.05, 3.48, 0], t);
+  bezier3([-1.95, 3.2, 0], [-1.62, 2.68, 0], [-2.05, 3.48, 0], t, TS_T);
 
 const hBasePos = (t: number): Vec3 => {
   const o = oBasePos(t);
@@ -29,9 +30,8 @@ const hBasePos = (t: number): Vec3 => {
 };
 
 const brPos = (t: number): Vec3 =>
-  bezier3([1.42, -1.83, 0], [1.62, -2.35, 0], [2.15, -3.75, 0], t);
+  bezier3([1.42, -1.83, 0], [1.62, -2.35, 0], [2.15, -3.75, 0], t, TS_T);
 
-// C2 substituents flatten from tetrahedral (+y) into xz plane (y = 0)
 const me2Pos = (t: number): Vec3 => {
   const c2 = c2Pos(t);
   const s = smootherstep(0, 1, t);
@@ -44,7 +44,6 @@ const h2Pos = (t: number): Vec3 => {
   return addVec3(c2, [lerp(0.36, 0.54, s), lerp(0.51, 0, s), lerp(-0.89, -0.94, s)]);
 };
 
-// C3 substituents flatten from tetrahedral (-y) into xz plane (y = 0), Me3 trans to Me2 -> (E)
 const me3Pos = (t: number): Vec3 => {
   const c3 = c3Pos(t);
   const s = smootherstep(0, 1, t);
@@ -69,23 +68,11 @@ export const e2Antiperiplanar: ReactionMechanism = {
     'Base rút proton Hβ đồng thời cặp electron σ(C–H) đổ trực tiếp vào orbital phản liên kết σ*(C–Br) nằm đối song 180°, tạo nối đôi C=C và đẩy Br⁻ ra chỉ trong một giai đoạn.',
   keyInsight:
     'Góc nhị diện ∠Hβ–C3–C2–Br = 180° (anti-periplanar) giúp orbital σ(C–H) song song tối đa với thùy sau của σ*(C–Br), chuyển mượt thành hai orbital 2p song song của liên kết π.',
-  cameraPosition: [1.2, 2.1, 8.8],
+  cameraPosition: [1.2, 2.1, 9.2],
   cameraTarget: [0, 0.2, 0],
   atoms: [
-    {
-      id: 'c2',
-      element: 'C',
-      label: 'C2 (α)',
-      role: 'center',
-      pos: c2Pos
-    },
-    {
-      id: 'c3',
-      element: 'C',
-      label: 'C3 (β)',
-      role: 'center',
-      pos: c3Pos
-    },
+    { id: 'c2', element: 'C', label: 'C2 (α)', role: 'center', pos: c2Pos },
+    { id: 'c3', element: 'C', label: 'C3 (β)', role: 'center', pos: c3Pos },
     {
       id: 'h_beta',
       element: 'H',
@@ -112,14 +99,14 @@ export const e2Antiperiplanar: ReactionMechanism = {
     },
     { id: 'h_base', element: 'H', pos: hBasePos },
     { id: 'me2', element: 'C', label: 'CH₃', role: 'spectator', pos: me2Pos },
-    { id: 'me2_h1', element: 'H', pos: (t) => methylHydrogens(c2Pos(t), me2Pos(t), 20)[0] },
-    { id: 'me2_h2', element: 'H', pos: (t) => methylHydrogens(c2Pos(t), me2Pos(t), 20)[1] },
-    { id: 'me2_h3', element: 'H', pos: (t) => methylHydrogens(c2Pos(t), me2Pos(t), 20)[2] },
+    { id: 'me2_h1', element: 'H', pos: (t) => methylHydrogens(c2Pos(t), me2Pos(t), 20, [0, 1, 0])[0] },
+    { id: 'me2_h2', element: 'H', pos: (t) => methylHydrogens(c2Pos(t), me2Pos(t), 20, [0, 1, 0])[1] },
+    { id: 'me2_h3', element: 'H', pos: (t) => methylHydrogens(c2Pos(t), me2Pos(t), 20, [0, 1, 0])[2] },
     { id: 'h2', element: 'H', pos: h2Pos },
     { id: 'me3', element: 'C', label: 'CH₃', role: 'spectator', pos: me3Pos },
-    { id: 'me3_h1', element: 'H', pos: (t) => methylHydrogens(c3Pos(t), me3Pos(t), 40)[0] },
-    { id: 'me3_h2', element: 'H', pos: (t) => methylHydrogens(c3Pos(t), me3Pos(t), 40)[1] },
-    { id: 'me3_h3', element: 'H', pos: (t) => methylHydrogens(c3Pos(t), me3Pos(t), 40)[2] },
+    { id: 'me3_h1', element: 'H', pos: (t) => methylHydrogens(c3Pos(t), me3Pos(t), 40, [0, 1, 0])[0] },
+    { id: 'me3_h2', element: 'H', pos: (t) => methylHydrogens(c3Pos(t), me3Pos(t), 40, [0, 1, 0])[1] },
+    { id: 'me3_h3', element: 'H', pos: (t) => methylHydrogens(c3Pos(t), me3Pos(t), 40, [0, 1, 0])[2] },
     { id: 'h3', element: 'H', pos: h3Pos }
   ],
   bonds: [
@@ -233,6 +220,7 @@ export const e2Antiperiplanar: ReactionMechanism = {
     {
       id: 'r_e2_dih',
       label: 'Góc nhị diện ∠Hβ–C3–C2–Br',
+      shortLabel: '∠H–C–C–Br',
       kind: 'dihedral',
       atomIds: ['h_beta', 'c3', 'c2', 'br'],
       highlightNote: 'Cố định 180.0° (đồng phẳng đối song)',
@@ -241,22 +229,27 @@ export const e2Antiperiplanar: ReactionMechanism = {
     {
       id: 'r_e2_cc',
       label: 'Độ dài liên kết d(C2–C3)',
+      shortLabel: 'C2–C3',
       kind: 'distance',
       atomIds: ['c2', 'c3'],
       highlightNote: 'Co ngắn từ 1.54 Å (đơn) → 1.34 Å (đôi C=C)',
-      unit: 'Å'
+      unit: 'Å',
+      showIn3D: true
     },
     {
       id: 'r_e2_ch',
       label: 'd(C3···Hβ) đang đứt',
+      shortLabel: 'C3···Hβ',
       kind: 'distance',
       atomIds: ['c3', 'h_beta'],
       highlightNote: 'Giãn dần khi base rút proton',
-      unit: 'Å'
+      unit: 'Å',
+      showIn3D: true
     },
     {
       id: 'r_e2_me_dih',
       label: 'Góc nhị diện ∠Me(C2)–C2–C3–Me(C3)',
+      shortLabel: '∠Me–C–C–Me',
       kind: 'dihedral',
       atomIds: ['me2', 'c2', 'c3', 'me3'],
       highlightNote: '180° — giữ nguyên cấu hình trans → (E)-alkene',
@@ -271,16 +264,16 @@ export const e2Antiperiplanar: ReactionMechanism = {
       hybridization: 'C2, C3 lai hoá sp³ (xen kẽ)',
       stereochemistry: 'Hβ và Br đối song 180°; hai nhóm CH₃ ở vị trí anti',
       explanation:
-        'Trước khi tách, phân tử xoay quanh trục C2–C3 vào cấu dạng xen kẽ mà Hβ và Br nằm chính xác đối song 180° — đây là cấu dạng bền nhất trong hai cấu dạng anti-periplanar của 2-bromobutane vì hai nhóm CH₃ tránh nhau.'
+        'Trước khi tách, phân tử xoay quanh trục C2–C3 vào cấu dạng xen kẽ mà Hβ và Br nằm chính xác đối song 180° — cấu dạng bền hơn trong hai cấu dạng anti-periplanar vì hai nhóm CH₃ tránh nhau.'
     },
     {
-      t: 0.5,
+      t: TS_T,
       name: 'Trạng thái chuyển tiếp E2 ‡',
       shortName: 'TS ‡',
       hybridization: 'C2, C3 đang chuyển từ sp³ → sp²',
       stereochemistry: '4 liên kết tổ chức lại đồng bộ',
       explanation:
-        'O–Hβ hình thành, C3–Hβ và C2–Br cùng giãn, nối đôi C2=C3 hình thành từng phần. Hai nhóm CH₃ bắt đầu duỗi phẳng về mặt phẳng nằm ngang và giữ nguyên vị trí đối diện nhau.'
+        'O–Hβ hình thành, C3–Hβ và C2–Br cùng giãn, nối đôi C2=C3 hình thành từng phần. Hai nhóm CH₃ duỗi phẳng và giữ nguyên vị trí đối diện nhau.'
     },
     {
       t: 1,
@@ -289,22 +282,28 @@ export const e2Antiperiplanar: ReactionMechanism = {
       hybridization: 'C2, C3 lai hoá sp² (phẳng, 120°)',
       stereochemistry: 'Đồng phân hình học (E) chiếm ưu thế',
       explanation:
-        'Liên kết π hoàn chỉnh (d = 1.34 Å). Do lập thể cấu dạng đầu quyết định trực tiếp sản phẩm, phản ứng E2 mang tính đặc thù lập thể (stereospecific).'
+        'Liên kết π hoàn chỉnh (d = 1.34 Å) cùng H₂O và Br⁻. Do cấu dạng ban đầu quyết định trực tiếp sản phẩm, phản ứng E2 mang tính đặc thù lập thể (stereospecific).'
     }
   ],
   energy: {
-    curve: reactionEnergyCurve(96, -32, 0.52),
+    curve: reactionEnergyCurve(96, -32, TS_T),
     ea: 96,
     deltaH: -32,
-    tsT: 0.52,
+    tsT: TS_T,
+    qualitative: true,
     reactantLabel: 'HO⁻ + 2-bromobutane',
     tsLabel: '[HO···Hβ···C=C···Br]‡',
     productLabel: '(E)-but-2-ene + H₂O + Br⁻'
+  },
+  provenance: {
+    origin: 'illustrated',
+    labelVi: 'Mô hình minh hoạ định tính',
+    labelEn: 'Qualitative illustrated model'
   },
   reference: {
     domain: 'Hoá Hữu cơ · Phản ứng tách tạo liên kết π',
     principle: 'Cấu dạng đồng phẳng đối song (180°) & Đặc thù lập thể E2',
     bondTheoryNote:
-      'Trong cấu dạng đối song 180°, các nhóm thế trên C2 và C3 không bị che khuất (giảm lực đẩy xoắn) đồng thời cho phép xen phủ tối đa giữa σ(C–H) và σ*(C–Br) khi hình thành liên kết π.'
+      'Trong cấu dạng đối song 180°, các nhóm thế trên C2 và C3 giảm lực đẩy xoắn đồng thời cho phép xen phủ tối đa giữa σ(C–H) và σ*(C–Br) khi hình thành liên kết π.'
   }
 };

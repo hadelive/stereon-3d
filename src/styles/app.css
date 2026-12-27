@@ -1505,6 +1505,134 @@
   color: var(--bond-breaking);
 }
 
+.warning-inline {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-xs);
+  background-color: var(--bg-recessed);
+  border: 1px solid var(--border-strong);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+/* Direct in-3D distance (Å) and angle (°) spatial callouts */
+.spatial-tag {
+  position: absolute;
+  top: 0;
+  left: 0;
+  padding: 4px 8px;
+  border-radius: var(--radius-xs);
+  background-color: var(--bg-rail);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: var(--shadow-subtle);
+  opacity: 0;
+  will-change: transform;
+}
+
+.spatial-tag--forming {
+  border-color: var(--bond-forming);
+  color: var(--bond-forming);
+}
+
+.spatial-tag--breaking {
+  border-color: var(--bond-breaking);
+  color: var(--bond-breaking);
+}
+
+.spatial-tag--angle {
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+/* Calibrated live 1.0 Å spatial scale bar */
+.scale-bar {
+  position: absolute;
+  bottom: 42px;
+  right: 24px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: var(--radius-xs);
+  background-color: var(--bg-rail);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-subtle);
+  pointer-events: none;
+  z-index: 5;
+}
+
+.scale-bar-track {
+  position: relative;
+  height: 2px;
+  width: 56px;
+  background-color: var(--text-primary);
+}
+
+.scale-bar-tick {
+  position: absolute;
+  top: -4px;
+  width: 1.5px;
+  height: 10px;
+  background-color: var(--text-primary);
+}
+
+.scale-bar-tick--l {
+  left: 0;
+}
+
+.scale-bar-tick--r {
+  right: 0;
+}
+
+.scale-bar-label {
+  font-variant-numeric: tabular-nums;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+/* Scientific provenance tag & 4-readout grid */
+.provenance-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.provenance-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 8px;
+  border-radius: var(--radius-xs);
+  background-color: var(--bg-recessed);
+  border: 1px solid var(--border-subtle);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.compact-stats--quad {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.error-boundary-box {
+  max-width: 420px;
+  padding: 24px;
+  background-color: var(--bg-rail);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: flex-start;
+}
+
 .iupac-val {
   text-align: right;
   overflow-wrap: anywhere;

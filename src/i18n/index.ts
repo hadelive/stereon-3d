@@ -144,7 +144,7 @@ export const UI_STRINGS: Record<Locale, UiStrings> = {
     coordinationNumber: 'Số phối trí (CN)',
     formulaUnits: 'Số đơn vị công thức (Z)',
     crystalNacl: 'NaCl (Muối ăn)',
-    crystalCscl: 'CsCl (Tâm khối)',
+    crystalCscl: 'CsCl (Lập phương đơn giản 8:8)',
     crystalDiamond: 'Kim cương (sp³)',
     crystalFcc: 'Cu (Lập phương tâm diện)'
   },
@@ -217,7 +217,7 @@ export const UI_STRINGS: Record<Locale, UiStrings> = {
     coordinationNumber: 'Coordination number',
     formulaUnits: 'Formula units (Z)',
     crystalNacl: 'NaCl (Rock Salt)',
-    crystalCscl: 'CsCl (Body-Centered)',
+    crystalCscl: 'CsCl (Primitive Cubic 8:8)',
     crystalDiamond: 'Diamond (sp³)',
     crystalFcc: 'Cu (FCC Closest Packing)'
   }
@@ -292,16 +292,16 @@ export const REACTION_TRANSLATIONS: Record<string, Record<Locale, ReactionLocale
       shortTitle: 'Carbonyl 107°',
       title: 'Cộng nucleophile vào Carbonyl theo góc 107° và Felkin–Anh',
       category: 'Hoá học Carbonyl',
-      summary: 'Nucleophile không tấn công vuông góc 90° mà đi theo quỹ đạo Bürgi–Dunitz ~107° vào π*(C=O), lướt qua nhóm H nhỏ đối diện nhóm Cl (mô hình Felkin–Anh).',
-      keyInsight: 'Góc 107° vừa tối đa hóa xen phủ với thùy π* lớn trên carbon vừa tránh lực đẩy của mật độ electron giàu trên nguyên tử oxy.',
+      summary: 'Nucleophile CH₃⁻ tiếp cận theo quỹ đạo Bürgi–Dunitz ~107° vào π*(C=O), lướt qua nhóm H nhỏ đối diện nhóm Cl để tạo tâm bất đối mới (2R,3S) theo mô hình Felkin–Anh.',
+      keyInsight: 'Góc 107° vừa tối đa hóa xen phủ với thùy π* lớn trên carbon vừa tránh lực đẩy từ oxy; cộng CH₃⁻ tạo trực tiếp diastereomer chính Felkin–Anh.',
       stageNames: ['Felkin–Anh', 'TS 107° ‡', 'Alkoxide']
     },
     en: {
       shortTitle: 'Carbonyl 107°',
       title: 'Carbonyl Addition — 107° Bürgi–Dunitz & Felkin–Anh',
       category: 'Carbonyl Chemistry',
-      summary: 'The nucleophile approaches at ~107° rather than 90° into π*(C=O), passing over the smallest α-substituent opposite the perpendicular electronegative Cl.',
-      keyInsight: 'The 107° trajectory minimizes electrostatic repulsion from oxygen electron density while maximizing overlap with the carbon-polarized π* lobe.',
+      summary: 'Methyl nucleophile (CH₃⁻) approaches at ~107° into π*(C=O), passing over the smallest α-H opposite perpendicular Cl to forge a new stereocenter in (2R,3S)-3-chlorobutan-2-olate.',
+      keyInsight: 'The 107° trajectory minimizes electrostatic repulsion from oxygen while maximizing π* overlap; adding CH₃⁻ creates a genuine new stereogenic center and Felkin–Anh diastereomer.',
       stageNames: ['Felkin–Anh', '107° TS ‡', 'Alkoxide']
     }
   },
@@ -310,35 +310,35 @@ export const REACTION_TRANSLATIONS: Record<string, Record<Locale, ReactionLocale
       shortTitle: 'Aldol',
       title: 'Phản ứng Aldol qua trạng thái chuyển tiếp ghế Zimmerman–Traxler',
       category: 'Tạo liên kết C–C lập thể',
-      summary: 'Ion Li⁺ tạo vòng càng phối trí với cả hai oxy, khóa chặt enolate và aldehyde trong trạng thái chuyển tiếp vòng ghế 6 cạnh để truyền lập thể (Z) → syn.',
-      keyInsight: 'Nhóm R của aldehyde luôn chọn vị trí xích đạo để tránh đẩy 1,3-diaxial, nên cấu hình (Z)/(E) của enolate quyết định trực tiếp sản phẩm syn/anti.',
-      stageNames: ['Phối trí Li⁺', 'Ghế ZT ‡', 'syn-Aldol']
+      summary: 'Ion Li⁺ tạo vòng càng phối trí với cả hai oxy, khóa enolate và aldehyde trong trạng thái chuyển tiếp vòng ghế 6 cạnh để truyền lập thể (Z) → syn.',
+      keyInsight: 'Nhóm R của aldehyde ưu tiên vị trí xích đạo để giảm đẩy 1,3-diaxial, nên cấu hình (Z)/(E) của enolate định hướng mạnh đồng phân syn/anti.',
+      stageNames: ['Phối trí Li⁺', 'Ghế ZT ‡', 'Li-Chelate']
     },
     en: {
       shortTitle: 'Aldol',
       title: 'Stereoselective Aldol — Zimmerman–Traxler Chair TS',
       category: 'Stereoselective C–C Bond',
-      summary: 'Li⁺ chelates both oxygens into a rigid 6-membered chair transition state, translating (Z)-enolate geometry cleanly into the syn-aldol diastereomer.',
-      keyInsight: 'Placing the aldehyde substituent equatorial avoids 1,3-diaxial clash, locking (Z)-enolates to syn-aldols and (E)-enolates to anti-aldols.',
-      stageNames: ['Li⁺ Chelate', 'Chair TS ‡', 'syn-Aldol']
+      summary: 'Li⁺ chelates both oxygens into a 6-membered chair transition state, translating (Z)-enolate geometry into a syn-aldol lithium alkoxide chelate (followed by acidic workup).',
+      keyInsight: 'Placing the aldehyde substituent equatorial minimizes 1,3-diaxial clash, favoring syn-aldol from (Z)-enolates and anti-aldol from (E)-enolates.',
+      stageNames: ['Li⁺ Chelate', 'Chair TS ‡', 'Li-Chelate']
     }
   },
   'pt-square-planar': {
     vi: {
       shortTitle: 'Pt(II)',
-      title: 'Thế phối tử liên hợp trên phức vuông phẳng Pt(II)',
+      title: 'Thế phối tử Pt(II) & Hiệu ứng trans tổng hợp Cisplatin',
       category: 'Hoá Vô cơ · Phức chất',
-      summary: 'Phối tử NH₃ tấn công từ mặt trống phía trên vào phức vuông phẳng d⁸, đi qua trạng thái chuyển tiếp 5 phối trí lưỡng tháp tam giác rồi đẩy Cl⁻ tách ra.',
-      keyInsight: 'Phức vuông phẳng d⁸ có orbital pz trống trên và dưới mặt phẳng nên ưu tiên cơ chế liên hợp (associative Ia) và bảo toàn tuyệt đối cấu hình cis/trans.',
-      stageNames: ['Vuông phẳng', '5 phối trí ‡', 'Sản phẩm']
+      summary: 'Vì Cl⁻ có hiệu ứng trans mạnh hơn NH₃, phối tử NH₃ thứ hai tấn công liên hợp qua trạng thái 5 phối trí để thế chọn lọc Cl đối diện Cl, tạo đồng phân cis-[PtCl₂(NH₃)₂] (Cisplatin).',
+      keyInsight: 'Phối tử đi vào, phối tử đi ra và phối tử đối diện (trans) cùng chia sẻ mặt phẳng xích đạo 120° trong trạng thái 5 phối trí — cơ sở trực quan của hiệu ứng trans.',
+      stageNames: ['Vuông phẳng', '5 phối trí ‡', 'Cisplatin']
     },
     en: {
       shortTitle: 'Pt(II)',
-      title: 'Associative Substitution at Square-Planar Pt(II)',
+      title: 'Pt(II) Associative Substitution & Trans Effect (Cisplatin)',
       category: 'Inorganic · Coordination',
-      summary: 'Incoming NH₃ attacks the open axial face of d⁸ [PtCl₄]²⁻, forming a 5-coordinate trigonal bipyramidal transition state before expelling Cl⁻ with full stereochemical retention.',
-      keyInsight: 'Empty axial pz orbitals make d⁸ square-planar complexes favor associative 5-coordinate pathways — the foundation of the trans effect in coordination chemistry.',
-      stageNames: ['Square Planar', '5-Coord TS ‡', 'Product']
+      summary: 'Because Cl⁻ has a stronger trans effect than NH₃, incoming NH₃ selectively displaces a Cl trans to Cl via a 5-coordinate TBP transition state to form cis-[PtCl₂(NH₃)₂] (Cisplatin).',
+      keyInsight: 'The entering, leaving, and trans ligands share the 120° equatorial plane of the 5-coordinate TBP transition state, directly explaining trans-effect regioselectivity.',
+      stageNames: ['Square Planar', '5-Coord TS ‡', 'Cisplatin']
     }
   }
 };

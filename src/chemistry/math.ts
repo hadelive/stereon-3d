@@ -23,12 +23,24 @@ export function lerpVec3(a: Vec3, b: Vec3, t: number): Vec3 {
 }
 
 /**
- * Quadratic Bezier interpolation through 3 keyframe 3D points (Reactant -> TS -> Product)
- * with smooth S-curve easing along t.
+ * Maps reaction progress t in [0, 1] onto a normalized parameter s in [0, 1]
+ * such that s(0) = 0, s(tsT) = 0.5, and s(1) = 1 smoothly.
  */
-export function bezier3(p0: Vec3, pMid: Vec3, p1: Vec3, t: number): Vec3 {
-  const s = smootherstep(0, 1, t);
-  // Choose control point so that at s = 0.5, the curve passes exactly through pMid
+export function warpToTs(t: number, tsT = 0.5): number {
+  const x = clamp(t, 0, 1);
+  if (Math.abs(tsT - 0.5) < 1e-6) return x;
+  if (x <= tsT) {
+    return 0.5 * (x / Math.max(1e-6, tsT));
+  }
+  return 0.5 + 0.5 * ((x - tsT) / Math.max(1e-6, 1 - tsT));
+}
+
+/**
+ * Quadratic Bezier interpolation through 3 keyframe 3D points (Reactant -> TS -> Product)
+ * with smooth S-curve easing along t. When tsT is supplied, passes exactly through pMid at t = tsT.
+ */
+export function bezier3(p0: Vec3, pMid: Vec3, p1: Vec3, t: number, tsT = 0.5): Vec3 {
+  const s = smootherstep(0, 1, warpToTs(t, tsT));
   const ctrl: Vec3 = [
     2 * pMid[0] - 0.5 * (p0[0] + p1[0]),
     2 * pMid[1] - 0.5 * (p0[1] + p1[1]),
@@ -102,16 +114,29 @@ export function dihedralDeg(a: Vec3, b: Vec3, c: Vec3, d: Vec3): number {
 }
 
 /**
- * Generates 3 methyl hydrogens attached to methyl carbon C_me connected to parent P,
- * keeping exact tetrahedral geometry (109.5 deg, C-H = 1.09 Å).
+ * Generates 3 tetrahedral substituent positions around `centerPos` bonded to `parentPos`
+ * at exact tetrahedral angle (109.5 deg, default bond length 1.09 Å).
+ * Uses a continuous explicit reference vector (`refVec`) so local frames never flip mid-trajectory.
  */
-export function methylHydrogens(parentPos: Vec3, mePos: Vec3, phaseDeg = 0): [Vec3, Vec3, Vec3] {
-  const axis = normVec3(subVec3(mePos, parentPos));
-  const ref: Vec3 = Math.abs(axis[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+export function tetrahedralTriad(
+  parentPos: Vec3,
+  centerPos: Vec3,
+  phaseDeg = 0,
+  bondLen = 1.09,
+  refVec?: Vec3,
+  angleFromBackDeg = 109.5
+): [Vec3, Vec3, Vec3] {
+  const axis = normVec3(subVec3(centerPos, parentPos));
+  let ref: Vec3;
+  if (refVec && Math.abs(dotVec3(axis, normVec3(refVec))) < 0.96) {
+    ref = normVec3(refVec);
+  } else {
+    // Continuous fallback away from axis
+    ref = Math.abs(axis[0]) < 0.8 ? [1, 0, 0] : Math.abs(axis[1]) < 0.8 ? [0, 1, 0] : [0, 0, 1];
+  }
   const u = normVec3(crossVec3(axis, ref));
   const v = normVec3(crossVec3(axis, u));
-  const chLen = 1.09;
-  const tilt = ((180 - 109.5) * Math.PI) / 180; // angle from C->Me axis forward
+  const tilt = ((180 - angleFromBackDeg) * Math.PI) / 180;
   const cosT = Math.cos(tilt);
   const sinT = Math.sin(tilt);
 
@@ -122,28 +147,37 @@ export function methylHydrogens(parentPos: Vec3, mePos: Vec3, phaseDeg = 0): [Ve
       scaleVec3(axis, cosT),
       scaleVec3(addVec3(scaleVec3(u, Math.cos(phi)), scaleVec3(v, Math.sin(phi))), sinT)
     );
-    out.push(addVec3(mePos, scaleVec3(dir, chLen)));
+    out.push(addVec3(centerPos, scaleVec3(dir, bondLen)));
   }
   return [out[0], out[1], out[2]];
 }
 
 /**
- * Smooth single-barrier potential energy surface:
- * Starts at 0, peaks at Ea around t = tsT, ends at deltaH.
+ * Generates 3 methyl hydrogens attached to methyl carbon C_me connected to parent P,
+ * keeping exact tetrahedral geometry (109.5 deg, C-H = 1.09 Å) with optional continuous refVec.
+ */
+export function methylHydrogens(
+  parentPos: Vec3,
+  mePos: Vec3,
+  phaseDeg = 0,
+  refVec?: Vec3
+): [Vec3, Vec3, Vec3] {
+  return tetrahedralTriad(parentPos, mePos, phaseDeg, 1.09, refVec, 109.5);
+}
+
+/**
+ * Smooth single-barrier potential energy surface with exact landmarks:
+ * E(0) = 0, exact unique global maximum E(tsT) = ea (with E'(tsT) = 0), E(1) = deltaH.
  */
 export function reactionEnergyCurve(ea: number, deltaH: number, tsT = 0.5): (t: number) => number {
+  const peakT = clamp(tsT, 0.15, 0.85);
   return (t: number) => {
     const s = clamp(t, 0, 1);
-    const baseline = deltaH * smootherstep(0, 1, s);
-    // Gaussian barrier centered at tsT, adjusted so exact peak is ea
-    const sigma = 0.2;
-    const g = Math.exp(-Math.pow((s - tsT) / sigma, 2));
-    // Subtract endpoint residuals so E(0)=0 and E(1)=deltaH
-    const g0 = Math.exp(-Math.pow((0 - tsT) / sigma, 2));
-    const g1 = Math.exp(-Math.pow((1 - tsT) / sigma, 2));
-    const gNorm = Math.max(0, g - lerp(g0, g1, s));
-    const baselineAtTs = deltaH * smootherstep(0, 1, tsT);
-    const peakHeight = ea - baselineAtTs;
-    return baseline + peakHeight * (gNorm / (1 - lerp(g0, g1, tsT)));
+    if (s <= peakT) {
+      const u = s / peakT;
+      return ea * smoothstep(0, 1, u);
+    }
+    const u = (s - peakT) / (1 - peakT);
+    return ea + (deltaH - ea) * smoothstep(0, 1, u);
   };
 }

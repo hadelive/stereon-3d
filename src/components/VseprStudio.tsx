@@ -3,265 +3,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { ArrowUpRight, Compass, Minus, Orbit, Plus, RefreshCw, RotateCcw } from 'lucide-react';
 import { Locale, UiStrings } from '../i18n';
-import { Vec3 } from '../chemistry/types';
-
-interface VseprSolved {
-  sn: number;
-  formula: string;
-  hybrid: string;
-  electronGeo: Record<Locale, string>;
-  molecularGeo: Record<Locale, string>;
-  angleDeg: number;
-  angleText: string;
-  polar: boolean;
-  bondDirs: Vec3[];
-  loneDirs: Vec3[];
-  dipoleDir?: Vec3;
-}
-
-function norm(v: Vec3): Vec3 {
-  const l = Math.hypot(v[0], v[1], v[2]) || 1;
-  return [v[0] / l, v[1] / l, v[2] / l];
-}
-
-function degToRad(d: number): number {
-  return (d * Math.PI) / 180;
-}
-
-/**
- * Computes physically accurate VSEPR bond/lone-pair directions and angle compression
- * for any valid combination of bonding domains X and lone pairs E (SN = X + E in [2..6]).
- */
-function solveVsepr(x: number, e: number): VseprSolved {
-  const sn = x + e;
-  const formula = `AX${x > 1 ? x : ''}${e > 0 ? (e > 1 ? `E${e}` : 'E') : ''}`;
-
-  if (sn <= 2) {
-    return {
-      sn: 2,
-      formula: x === 1 ? 'AXE' : 'AX₂',
-      hybrid: 'sp',
-      electronGeo: { vi: 'Đường thẳng', en: 'Linear' },
-      molecularGeo: { vi: 'Đường thẳng', en: 'Linear' },
-      angleDeg: 180,
-      angleText: '180.0°',
-      polar: e > 0,
-      bondDirs: x >= 2 ? [[-1, 0, 0], [1, 0, 0]] : [[-1, 0, 0]],
-      loneDirs: e >= 1 ? [[1, 0, 0]] : [],
-      dipoleDir: e >= 1 ? [1, 0, 0] : undefined
-    };
-  }
-
-  if (sn === 3) {
-    if (e === 0) {
-      return {
-        sn: 3,
-        formula,
-        hybrid: 'sp²',
-        electronGeo: { vi: 'Tam giác phẳng', en: 'Trigonal planar' },
-        molecularGeo: { vi: 'Tam giác phẳng', en: 'Trigonal planar' },
-        angleDeg: 120,
-        angleText: '120.0°',
-        polar: false,
-        bondDirs: [
-          [0, 1, 0],
-          [Math.sin(degToRad(120)), Math.cos(degToRad(120)), 0],
-          [-Math.sin(degToRad(120)), Math.cos(degToRad(120)), 0]
-        ],
-        loneDirs: []
-      };
-    }
-    return {
-      sn: 3,
-      formula,
-      hybrid: 'sp²',
-      electronGeo: { vi: 'Tam giác phẳng', en: 'Trigonal planar' },
-      molecularGeo: { vi: 'Góc (Chữ V)', en: 'Bent' },
-      angleDeg: 118,
-      angleText: '118.0°',
-      polar: true,
-      bondDirs: [
-        norm([Math.sin(degToRad(59)), -Math.cos(degToRad(59)), 0]),
-        norm([-Math.sin(degToRad(59)), -Math.cos(degToRad(59)), 0])
-      ].slice(0, x),
-      loneDirs: e === 1 ? [[0, 1, 0]] : [[0, 1, 0], norm([Math.sin(degToRad(59)), -Math.cos(degToRad(59)), 0])],
-      dipoleDir: [0, 1, 0]
-    };
-  }
-
-  if (sn === 4) {
-    if (e === 0) {
-      return {
-        sn: 4,
-        formula,
-        hybrid: 'sp³',
-        electronGeo: { vi: 'Tứ diện đều', en: 'Tetrahedral' },
-        molecularGeo: { vi: 'Tứ diện đều', en: 'Tetrahedral' },
-        angleDeg: 109.5,
-        angleText: '109.5°',
-        polar: false,
-        bondDirs: [
-          [0, 1, 0],
-          norm([0, -0.333, 0.943]),
-          norm([0.8165, -0.333, -0.4714]),
-          norm([-0.8165, -0.333, -0.4714])
-        ],
-        loneDirs: []
-      };
-    }
-    if (e === 1) {
-      return {
-        sn: 4,
-        formula,
-        hybrid: 'sp³',
-        electronGeo: { vi: 'Tứ diện', en: 'Tetrahedral' },
-        molecularGeo: { vi: 'Tháp tam giác', en: 'Trigonal pyramidal' },
-        angleDeg: 107.0,
-        angleText: '107.0°',
-        polar: true,
-        bondDirs: [
-          norm([0, -0.39, 0.92]),
-          norm([0.797, -0.39, -0.46]),
-          norm([-0.797, -0.39, -0.46])
-        ],
-        loneDirs: [[0, 1, 0]],
-        dipoleDir: [0, 1, 0]
-      };
-    }
-    return {
-      sn: 4,
-      formula,
-      hybrid: 'sp³',
-      electronGeo: { vi: 'Tứ diện', en: 'Tetrahedral' },
-      molecularGeo: { vi: 'Góc (Chữ V)', en: 'Bent' },
-      angleDeg: 104.5,
-      angleText: '104.5°',
-      polar: true,
-      bondDirs: [
-        norm([Math.sin(degToRad(52.25)), -Math.cos(degToRad(52.25)), 0]),
-        norm([-Math.sin(degToRad(52.25)), -Math.cos(degToRad(52.25)), 0])
-      ].slice(0, x),
-      loneDirs:
-        e === 2
-          ? [norm([0, 0.56, 0.83]), norm([0, 0.56, -0.83])]
-          : [norm([0, 0.56, 0.83]), norm([0, 0.56, -0.83]), norm([Math.sin(degToRad(52.25)), -Math.cos(degToRad(52.25)), 0])],
-      dipoleDir: [0, 1, 0]
-    };
-  }
-
-  if (sn === 5) {
-    if (e === 0) {
-      return {
-        sn: 5,
-        formula,
-        hybrid: 'sp³d',
-        electronGeo: { vi: 'Lưỡng tháp tam giác', en: 'Trigonal bipyramidal' },
-        molecularGeo: { vi: 'Lưỡng tháp tam giác', en: 'Trigonal bipyramidal' },
-        angleDeg: 90,
-        angleText: '90° / 120°',
-        polar: false,
-        bondDirs: [[0, 1, 0], [0, -1, 0], [1, 0, 0], [-0.5, 0, 0.866], [-0.5, 0, -0.866]],
-        loneDirs: []
-      };
-    }
-    if (e === 1) {
-      return {
-        sn: 5,
-        formula,
-        hybrid: 'sp³d',
-        electronGeo: { vi: 'Lưỡng tháp tam giác', en: 'Trigonal bipyramidal' },
-        molecularGeo: { vi: 'Bập bênh (Seesaw)', en: 'Seesaw' },
-        angleDeg: 101.6,
-        angleText: '101.6° / 173°',
-        polar: true,
-        bondDirs: [
-          norm([-0.08, 0.996, 0]),
-          norm([-0.08, -0.996, 0]),
-          norm([-0.63, 0, 0.776]),
-          norm([-0.63, 0, -0.776])
-        ],
-        loneDirs: [[1, 0, 0]],
-        dipoleDir: [-1, 0, 0]
-      };
-    }
-    if (e === 2) {
-      return {
-        sn: 5,
-        formula,
-        hybrid: 'sp³d',
-        electronGeo: { vi: 'Lưỡng tháp tam giác', en: 'Trigonal bipyramidal' },
-        molecularGeo: { vi: 'Chữ T', en: 'T-shaped' },
-        angleDeg: 87.5,
-        angleText: '87.5°',
-        polar: true,
-        bondDirs: [norm([0.04, 0.999, 0]), norm([0.04, -0.999, 0]), [1, 0, 0]],
-        loneDirs: [norm([-0.5, 0, 0.866]), norm([-0.5, 0, -0.866])],
-        dipoleDir: [1, 0, 0]
-      };
-    }
-    return {
-      sn: 5,
-      formula,
-      hybrid: 'sp³d',
-      electronGeo: { vi: 'Lưỡng tháp tam giác', en: 'Trigonal bipyramidal' },
-      molecularGeo: { vi: 'Đường thẳng', en: 'Linear' },
-      angleDeg: 180,
-      angleText: '180.0°',
-      polar: false,
-      bondDirs: [[0, 1, 0], [0, -1, 0]],
-      loneDirs: [[1, 0, 0], norm([-0.5, 0, 0.866]), norm([-0.5, 0, -0.866])]
-    };
-  }
-
-  // SN = 6
-  if (e === 0) {
-    return {
-      sn: 6,
-      formula,
-      hybrid: 'sp³d²',
-      electronGeo: { vi: 'Bát diện đều', en: 'Octahedral' },
-      molecularGeo: { vi: 'Bát diện đều', en: 'Octahedral' },
-      angleDeg: 90,
-      angleText: '90.0°',
-      polar: false,
-      bondDirs: [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]],
-      loneDirs: []
-    };
-  }
-  if (e === 1) {
-    return {
-      sn: 6,
-      formula,
-      hybrid: 'sp³d²',
-      electronGeo: { vi: 'Bát diện', en: 'Octahedral' },
-      molecularGeo: { vi: 'Tháp vuông', en: 'Square pyramidal' },
-      angleDeg: 84.8,
-      angleText: '84.8°',
-      polar: true,
-      bondDirs: [
-        [0, -1, 0],
-        norm([0.996, -0.09, 0]),
-        norm([-0.996, -0.09, 0]),
-        norm([0, -0.09, 0.996]),
-        norm([0, -0.09, -0.996])
-      ],
-      loneDirs: [[0, 1, 0]],
-      dipoleDir: [0, 1, 0]
-    };
-  }
-  return {
-    sn: 6,
-    formula,
-    hybrid: 'sp³d²',
-    electronGeo: { vi: 'Bát diện', en: 'Octahedral' },
-    molecularGeo: { vi: 'Vuông phẳng', en: 'Square planar' },
-    angleDeg: 90,
-    angleText: '90.0°',
-    polar: false,
-    bondDirs: [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]],
-    loneDirs: [[0, 1, 0], [0, -1, 0]]
-  };
-}
+import { isValidVseprConfig, solveVsepr } from '../chemistry/vsepr';
 
 interface RealPreset {
   name: string;
@@ -278,6 +20,7 @@ const REAL_PRESETS: RealPreset[] = [
   { name: 'NH₃', single: 3, double: 0, lone: 1 },
   { name: 'H₂O', single: 2, double: 0, lone: 2 },
   { name: 'SF₄', single: 4, double: 0, lone: 1 },
+  { name: 'ClF₃', single: 3, double: 0, lone: 2 },
   { name: 'SF₆', single: 6, double: 0, lone: 0 },
   { name: 'XeF₄', single: 4, double: 0, lone: 2 }
 ];
@@ -294,6 +37,23 @@ function createLonePairGeometry(): THREE.LatheGeometry {
   return new THREE.LatheGeometry(pts, 32);
 }
 
+function createVseprFloorGrid(halfExtent = 5): THREE.LineSegments {
+  const verts: number[] = [];
+  for (let i = -halfExtent; i <= halfExtent; i++) {
+    verts.push(i, 0, -halfExtent, i, 0, halfExtent);
+    verts.push(-halfExtent, 0, i, halfExtent, 0, i);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+  const mat = new THREE.LineBasicMaterial({
+    color: 0xbcb4a4,
+    transparent: true,
+    opacity: 0.32,
+    depthWrite: false
+  });
+  return new THREE.LineSegments(geo, mat);
+}
+
 interface VseprStudioProps {
   locale: Locale;
   strings: UiStrings;
@@ -307,7 +67,6 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
   presentMode,
   overlay
 }) => {
-  // Interactive PhET-style domain counts
   const [singleCount, setSingleCount] = useState<number>(3);
   const [doubleCount, setDoubleCount] = useState<number>(0);
   const [loneCount, setLoneCount] = useState<number>(1);
@@ -318,10 +77,8 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
   const [resetSignal, setResetSignal] = useState<number>(0);
 
   const totalBonds = singleCount + doubleCount;
-  const totalDomains = totalBonds + loneCount;
   const solved = useMemo(() => solveVsepr(totalBonds, loneCount), [totalBonds, loneCount]);
 
-  // Order of each bond (first `doubleCount` are double bonds = 2, rest single = 1)
   const bondOrders = useMemo(() => {
     const arr: number[] = [];
     for (let i = 0; i < doubleCount; i++) arr.push(2);
@@ -331,12 +88,12 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const angleTagRef = useRef<HTMLDivElement | null>(null);
+  const scaleBarFillRef = useRef<HTMLDivElement | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const autoRotateRef = useRef(autoRotate);
   autoRotateRef.current = autoRotate;
 
-  // Live animated pools for smooth PhET-style spring transitions!
   const targetRef = useRef({
     bondDirs: solved.bondDirs.map((d) => new THREE.Vector3(...d).normalize()),
     bondOrders,
@@ -363,6 +120,7 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
     if (!container) return;
 
     const scene = new THREE.Scene();
+    scene.fog = new THREE.Fog(0xf1eee7, 8, 22);
     const width = Math.max(container.clientWidth, 320);
     const height = Math.max(container.clientHeight, 320);
 
@@ -376,7 +134,7 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.04;
+    renderer.toneMappingExposure = 1.06;
     container.appendChild(renderer.domElement);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -387,51 +145,57 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
     controls.update();
     controlsRef.current = controls;
 
-    scene.add(new THREE.HemisphereLight(0xfffdf8, 0xd8d1c2, 1.15));
-    const key = new THREE.DirectionalLight(0xfff9ee, 1.65);
+    scene.add(new THREE.HemisphereLight(0xfffdf8, 0xd4cdc0, 1.12));
+    const key = new THREE.DirectionalLight(0xfff9ee, 1.75);
     key.position.set(5, 10, 6);
     key.castShadow = true;
-    key.shadow.mapSize.set(1024, 1024);
-    key.shadow.radius = 4;
+    key.shadow.mapSize.set(2048, 2048);
+    key.shadow.radius = 3.2;
     scene.add(key);
 
-    const fill = new THREE.DirectionalLight(0xe0ecff, 0.65);
+    const fill = new THREE.DirectionalLight(0xdbeafe, 0.7);
     fill.position.set(-6, 2, 4);
     scene.add(fill);
 
+    const rim = new THREE.DirectionalLight(0xffffff, 0.65);
+    rim.position.set(-2, 5, -8);
+    scene.add(rim);
+
     const floorGeo = new THREE.PlaneGeometry(20, 20);
-    const floorMat = new THREE.ShadowMaterial({ opacity: 0.13, color: 0x2c2822 });
+    const floorMat = new THREE.ShadowMaterial({ opacity: 0.15, color: 0x24201b });
     const floor = new THREE.Mesh(floorGeo, floorMat);
     floor.rotation.x = -Math.PI / 2;
-    floor.position.y = -2.6;
+    floor.position.y = -2.45;
     floor.receiveShadow = true;
     scene.add(floor);
 
-    // Central atom
-    const centerGeo = new THREE.SphereGeometry(0.46, 36, 24);
+    const floorGrid = createVseprFloorGrid(5);
+    floorGrid.position.y = -2.445;
+    scene.add(floorGrid);
+
+    const centerGeo = new THREE.SphereGeometry(0.46, 40, 26);
     const centerMat = new THREE.MeshPhysicalMaterial({
       color: 0x2c2d31,
-      roughness: 0.25,
-      clearcoat: 0.45
+      roughness: 0.24,
+      clearcoat: 0.52
     });
     const centerMesh = new THREE.Mesh(centerGeo, centerMat);
     centerMesh.castShadow = true;
     scene.add(centerMesh);
 
-    // Pre-allocated pool of 6 ligand bonds (single or double) for silky-smooth spring interpolation
-    const ligGeo = new THREE.SphereGeometry(0.35, 32, 22);
-    const cylGeo = new THREE.CylinderGeometry(1, 1, 1, 18);
+    const ligGeo = new THREE.SphereGeometry(0.35, 34, 24);
+    const cylGeo = new THREE.CylinderGeometry(1, 1, 1, 20);
     const ligMat = new THREE.MeshPhysicalMaterial({
       color: 0x1a7f46,
-      roughness: 0.28,
-      clearcoat: 0.42
+      roughness: 0.25,
+      clearcoat: 0.48
     });
     const dblLigMat = new THREE.MeshPhysicalMaterial({
       color: 0xcf3726,
-      roughness: 0.28,
-      clearcoat: 0.42
+      roughness: 0.25,
+      clearcoat: 0.48
     });
-    const stickMat = new THREE.MeshPhysicalMaterial({ color: 0x52525b, roughness: 0.35 });
+    const stickMat = new THREE.MeshPhysicalMaterial({ color: 0x52525b, roughness: 0.34 });
 
     const bondSlots = Array.from({ length: 6 }, () => {
       const atom = new THREE.Mesh(ligGeo, ligMat);
@@ -450,7 +214,6 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
       };
     });
 
-    // Pre-allocated pool of 3 lone-pair lobes
     const lobeGeo = createLonePairGeometry();
     const dotGeo = new THREE.SphereGeometry(0.105, 16, 12);
     const lobeMat = new THREE.MeshPhysicalMaterial({
@@ -488,7 +251,6 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
       };
     });
 
-    // Live 3D Bond Angle Arc (PhET signature visual!)
     const arcSegments = 28;
     const arcPositions = new Float32Array((arcSegments + 1) * 3);
     const arcGeo = new THREE.BufferGeometry();
@@ -497,7 +259,6 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
     const arcLine = new THREE.Line(arcGeo, arcMat);
     scene.add(arcLine);
 
-    // Net Dipole Arrow
     const dipoleArrow = new THREE.ArrowHelper(
       new THREE.Vector3(0, 1, 0),
       new THREE.Vector3(0, -0.7, 0),
@@ -524,6 +285,9 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
     const tmpA = new THREE.Vector3();
     const tmpB = new THREE.Vector3();
     const midProj = new THREE.Vector3();
+    const rightVec = new THREE.Vector3();
+    const pOrigin = new THREE.Vector3();
+    const pOneAng = new THREE.Vector3();
     const bondLen = 1.65;
 
     let raf = 0;
@@ -531,7 +295,6 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
       raf = requestAnimationFrame(animate);
       const tgt = targetRef.current;
 
-      // 1. Spring-glide bond slots toward target VSEPR directions
       for (let i = 0; i < bondSlots.length; i++) {
         const slot = bondSlots[i];
         const want = tgt.bondDirs[i];
@@ -582,7 +345,6 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
         }
       }
 
-      // 2. Spring-glide lone-pair slots
       for (let i = 0; i < loneSlots.length; i++) {
         const slot = loneSlots[i];
         const want = tgt.loneDirs[i];
@@ -615,18 +377,17 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
         slot.dot2.position.copy(slot.curDir).multiplyScalar(1.18).addScaledVector(perp, -0.21);
       }
 
-      // 3. Live 3D Bond Angle Arc between bond 0 and bond 1
+      // Live 3D Bond Angle Arc between adjacent bond 0 and bond 1, with live derived degree readout!
       const showArc = tgt.showAngles && tgt.bondDirs.length >= 2;
       arcLine.visible = showArc;
       const angleEl = angleTagRef.current;
       if (showArc) {
         tmpA.copy(bondSlots[0].curDir);
         tmpB.copy(bondSlots[1].curDir);
-        const arcR = 0.92;
+        const arcR = 0.94;
         const posAttr = arcGeo.getAttribute('position') as THREE.BufferAttribute;
-
-        // Handle 180° collinear edge case smoothly
         const dot = Math.max(-1, Math.min(1, tmpA.dot(tmpB)));
+        const liveDeg = (Math.acos(dot) * 180) / Math.PI;
         const refUp = Math.abs(tmpA.y) < 0.85 ? up : new THREE.Vector3(0, 0, 1);
 
         for (let s = 0; s <= arcSegments; s++) {
@@ -646,8 +407,8 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
         }
         posAttr.needsUpdate = true;
 
-        // Place HTML angle label at arc midpoint
         if (angleEl) {
+          angleEl.textContent = `${liveDeg.toFixed(1)}°`;
           const midIdx = Math.floor(arcSegments / 2);
           midProj
             .set(posAttr.getX(midIdx), posAttr.getY(midIdx), posAttr.getZ(midIdx))
@@ -662,7 +423,6 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
         angleEl.style.opacity = '0';
       }
 
-      // 4. Net dipole arrow
       const showDip = Boolean(tgt.showDipole && tgt.polar && tgt.dipoleDir);
       dipoleArrow.visible = showDip;
       if (showDip && tgt.dipoleDir) {
@@ -673,7 +433,23 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
       controls.autoRotate = autoRotateRef.current;
       controls.autoRotateSpeed = 0.85;
       controls.update();
+
+      const camDist = camera.position.distanceTo(controls.target);
+      if (scene.fog instanceof THREE.Fog) {
+        scene.fog.near = Math.max(3, camDist * 0.85);
+        scene.fog.far = Math.max(15, camDist * 2.5);
+      }
+
       renderer.render(scene, camera);
+
+      const barEl = scaleBarFillRef.current;
+      if (barEl && container.clientWidth > 0) {
+        rightVec.set(1, 0, 0).applyQuaternion(camera.quaternion).normalize();
+        pOrigin.copy(controls.target).project(camera);
+        pOneAng.copy(controls.target).add(rightVec).project(camera);
+        const pxPerAngstrom = Math.abs(pOneAng.x - pOrigin.x) * 0.5 * container.clientWidth;
+        barEl.style.width = `${Math.max(24, Math.min(180, pxPerAngstrom)).toFixed(1)}px`;
+      }
     };
     animate();
 
@@ -684,6 +460,8 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
       renderer.dispose();
       floorGeo.dispose();
       floorMat.dispose();
+      floorGrid.geometry.dispose();
+      (floorGrid.material as THREE.Material).dispose();
       centerGeo.dispose();
       centerMat.dispose();
       ligGeo.dispose();
@@ -698,6 +476,10 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
       dotMat.dispose();
       arcGeo.dispose();
       arcMat.dispose();
+      dipoleArrow.line.geometry.dispose();
+      (dipoleArrow.line.material as THREE.Material).dispose();
+      dipoleArrow.cone.geometry.dispose();
+      (dipoleArrow.cone.material as THREE.Material).dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
       }
@@ -713,8 +495,12 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
     }
   }, [resetSignal]);
 
-  const canAddDomain = totalDomains < 6;
-  const canRemoveBond = totalBonds > 1 && totalDomains > 2;
+  // Strict domain-count guards using isValidVseprConfig — prevents AX3E3 or degenerate 1-ligand states!
+  const canAddBond = isValidVseprConfig(totalBonds + 1, loneCount);
+  const canRemoveSingle = singleCount > 0 && isValidVseprConfig(totalBonds - 1, loneCount);
+  const canRemoveDouble = doubleCount > 0 && isValidVseprConfig(totalBonds - 1, loneCount);
+  const canAddLone = isValidVseprConfig(totalBonds, loneCount + 1);
+  const canRemoveLone = loneCount > 0 && isValidVseprConfig(totalBonds, loneCount - 1);
 
   return (
     <main className={`studio-layout ${presentMode ? 'is-presenting' : ''}`}>
@@ -781,9 +567,18 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
 
           <div className="viewport-labels" aria-hidden="true">
             <div ref={angleTagRef} className="angle-tag">
-              {solved.angleText}
+              {solved.angleDeg.toFixed(1)}°
             </div>
           </div>
+
+          <div className="scale-bar" aria-hidden="true">
+            <div className="scale-bar-track" ref={scaleBarFillRef}>
+              <span className="scale-bar-tick scale-bar-tick--l" />
+              <span className="scale-bar-tick scale-bar-tick--r" />
+            </div>
+            <span className="scale-bar-label">1.0 Å</span>
+          </div>
+
           {overlay}
           <div className="canvas-whisper">
             {locale === 'vi'
@@ -822,7 +617,6 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
             <h1 className="monograph-title">{strings.vseprTitle}</h1>
           </div>
 
-          {/* PhET-inspired tactile live builder */}
           <section className="monograph-section">
             <h2 className="section-heading">
               {locale === 'vi' ? 'Lắp ráp phân tử trực tiếp' : 'Build Molecule Live'}
@@ -840,7 +634,7 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
                   <button
                     type="button"
                     className="step-btn"
-                    disabled={singleCount === 0 || !canRemoveBond}
+                    disabled={!canRemoveSingle}
                     aria-label="Remove single bond"
                     onClick={() => setSingleCount((n) => Math.max(0, n - 1))}
                   >
@@ -850,7 +644,7 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
                   <button
                     type="button"
                     className="step-btn"
-                    disabled={!canAddDomain}
+                    disabled={!canAddBond}
                     aria-label="Add single bond"
                     onClick={() => setSingleCount((n) => n + 1)}
                   >
@@ -870,7 +664,7 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
                   <button
                     type="button"
                     className="step-btn"
-                    disabled={doubleCount === 0 || !canRemoveBond}
+                    disabled={!canRemoveDouble}
                     aria-label="Remove double bond"
                     onClick={() => setDoubleCount((n) => Math.max(0, n - 1))}
                   >
@@ -880,7 +674,7 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
                   <button
                     type="button"
                     className="step-btn"
-                    disabled={!canAddDomain}
+                    disabled={!canAddBond}
                     aria-label="Add double bond"
                     onClick={() => setDoubleCount((n) => n + 1)}
                   >
@@ -900,7 +694,7 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
                   <button
                     type="button"
                     className="step-btn"
-                    disabled={loneCount === 0 || totalDomains <= 2}
+                    disabled={!canRemoveLone}
                     aria-label="Remove lone pair"
                     onClick={() => setLoneCount((n) => Math.max(0, n - 1))}
                   >
@@ -910,7 +704,7 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
                   <button
                     type="button"
                     className="step-btn"
-                    disabled={!canAddDomain || loneCount >= 3 || (totalDomains === 5 && loneCount >= 2)}
+                    disabled={!canAddLone}
                     aria-label="Add lone pair"
                     onClick={() => setLoneCount((n) => n + 1)}
                   >
@@ -921,7 +715,6 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
             </div>
           </section>
 
-          {/* Compact 3-stat readout + clean geometry summary */}
           <section className="monograph-section">
             <div className="compact-stats">
               <div className="compact-stat">
@@ -930,7 +723,7 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
               </div>
               <div className="compact-stat">
                 <span className="compact-stat-key">{strings.bondAngle}</span>
-                <span className="compact-stat-val">{solved.angleText}</span>
+                <span className="compact-stat-val">{solved.angleDeg.toFixed(1)}°</span>
               </div>
               <div className="compact-stat">
                 <span className="compact-stat-key">SN</span>
@@ -954,6 +747,14 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
                 </span>
               </div>
             </div>
+
+            {solved.sn >= 5 && (
+              <p className="body-copy-sm">
+                {locale === 'vi'
+                  ? '*Ký hiệu sp³d / sp³d² là nhãn giảng dạy kinh điển cho hình học SN = 5, 6 (liên kết thực tế trong phân tử siêu hóa trị chủ yếu mang bản chất 3 tâm – 4 electron).'
+                  : '*sp³d / sp³d² are traditional steric-number labels; bonding in main-group hypervalent species is primarily 3-center 4-electron rather than d-orbital hybridization.'}
+              </p>
+            )}
           </section>
         </aside>
       )}

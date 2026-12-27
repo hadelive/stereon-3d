@@ -1,4 +1,4 @@
-export type ElementSymbol = 'C' | 'H' | 'O' | 'Br' | 'Cl' | 'N' | 'Li' | 'S' | 'I' | 'F' | 'P' | 'Pt';
+export type ElementSymbol = string;
 
 export type Vec3 = [number, number, number];
 
@@ -39,10 +39,14 @@ export interface OrbitalSpec {
 export interface GeometryReadout {
   id: string;
   label: string;
+  /** Concise label shown in compact telemetry tiles and 3D overlays */
+  shortLabel?: string;
   kind: 'distance' | 'angle' | 'dihedral';
   atomIds: string[];
   highlightNote: string;
   unit: 'Å' | '°';
+  /** Whether to draw this readout directly as a 3D spatial caliper or angle arc */
+  showIn3D?: boolean;
 }
 
 export interface ReactionStage {
@@ -55,7 +59,7 @@ export interface ReactionStage {
 }
 
 export interface EnergyProfile {
-  /** Relative potential energy in kJ/mol */
+  /** Relative potential energy in kJ/mol (or relative schematic units when qualitative is true) */
   curve: (t: number) => number;
   ea: number;
   deltaH: number;
@@ -63,6 +67,24 @@ export interface EnergyProfile {
   reactantLabel: string;
   tsLabel: string;
   productLabel: string;
+  /** False when imported trajectory has no energy data */
+  hasData?: boolean;
+  /** True when the profile is a qualitative schematic curve rather than a computed/experimental value */
+  qualitative?: boolean;
+  /** True when reaction is sterically blocked (no product pathway) */
+  blocked?: boolean;
+  /** Label for energy change, e.g. 'ΔE' for electronic energies or 'ΔH' */
+  deltaLabel?: string;
+  /** Exact sampled points for imported trajectories so narrow peaks are never skipped */
+  samplePoints?: Array<{ t: number; e: number }>;
+  /** Whether tsT represents a verified interior peak */
+  hasInteriorPeak?: boolean;
+}
+
+export interface LessonProvenance {
+  origin: 'illustrated' | 'imported' | 'computed';
+  labelVi: string;
+  labelEn: string;
 }
 
 export interface ReferenceNote {
@@ -106,4 +128,5 @@ export interface ReactionMechanism {
   planeGuides?: PlaneGuide[];
   trajectoryGuides?: TrajectoryGuide[];
   reference: ReferenceNote;
+  provenance?: LessonProvenance;
 }

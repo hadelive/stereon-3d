@@ -12,10 +12,10 @@
   --border-strong: #c2bba9;
   --border-ink: #171614;
 
-  /* Ink hierarchy */
+  /* Ink hierarchy (WCAG 2.2 AA contrast >= 4.5:1 across all paper surfaces) */
   --text-primary: #171614;
-  --text-secondary: #4c4943;
-  --text-muted: #78736a;
+  --text-secondary: #43403a;
+  --text-muted: #5e5951;
   --text-on-accent: #faf9f5;
 
   /* Restrained Braun vermilion signal */
