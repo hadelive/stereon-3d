@@ -12,11 +12,17 @@ import type {
 import {
   buildChiralFixture,
   CHIRALITY_SAMPLE_LIST,
+  ChiralMoleculeFixture,
   computeGuidedCipCamera,
   evaluateMirrorSuperposition,
   reflectPositions
 } from '../chemistry/chirality';
-import { getElementStyle } from '../chemistry/parsers';
+import {
+  analyzeParsedMoleculeChirality,
+  ArbitraryChiralityReport
+} from '../chemistry/arbitraryChirality';
+import { getElementStyle, ParsedMolecule } from '../chemistry/parsers';
+import { SelfCheckPanel } from './SelfCheckPanel';
 import { attachWebglContextLifecycle } from './webglLifecycle';
 
 interface ChiralityLabProps {
@@ -24,6 +30,8 @@ interface ChiralityLabProps {
   presentMode: boolean;
   drawingActive?: boolean;
   initialState: ChiralityUrlState;
+  customMolecule?: ParsedMolecule | null;
+  onClearCustomMolecule?: () => void;
   onStateChange?: (state: ChiralityUrlState) => void;
   onSwitchToExplorer: () => void;
   onOpenSn2Lesson: () => void;
@@ -65,7 +73,7 @@ function createLabFloorGrid(halfExtent = 7): THREE.LineSegments {
 
 function buildMoleculeGroup(
   atoms: Array<{ element: string; pos: [number, number, number] }>,
-  bonds: Array<{ a: number; b: number; order: 1 | 1.5 | 2 }>,
+  bonds: Array<{ a: number; b: number; order: 1 | 1.5 | 2 | 3 }>,
   sphereGeo: THREE.SphereGeometry,
   cylGeo: THREE.CylinderGeometry,
   isMirror: boolean
@@ -130,6 +138,11 @@ function buildMoleculeGroup(
       const m2 = new THREE.Mesh(cylGeo, bondMat);
       placeCylinder(m2, pa.clone().sub(perp), pb.clone().sub(perp), 0.042);
       group.add(m1, m2);
+      if (b.order === 3) {
+        const m3 = new THREE.Mesh(cylGeo, bondMat);
+        placeCylinder(m3, pa, pb, 0.046);
+        group.add(m3);
+      }
     } else {
       const m = new THREE.Mesh(cylGeo, bondMat);
       placeCylinder(m, pa, pb, 0.075);
@@ -145,6 +158,8 @@ export const ChiralityLab: React.FC<ChiralityLabProps> = ({
   presentMode,
   drawingActive = false,
   initialState,
+  customMolecule = null,
+  onClearCustomMolecule,
   onStateChange,
   onSwitchToExplorer,
   onOpenSn2Lesson,
@@ -157,16 +172,72 @@ export const ChiralityLab: React.FC<ChiralityLabProps> = ({
   const [cipMode, setCipMode] = useState<boolean>(
     initialState.sample !== 'tert-butylbenzene' && initialState.cip
   );
-  const [cipCenterIdx, setCipCenterIdx] = useState<0 | 1>(initialState.center);
+  const [cipCenterIdx, setCipCenterIdx] = useState<number>(initialState.center);
   const [superpose, setSuperpose] = useState<number>(0);
   const [isAnimatingTest, setIsAnimatingTest] = useState<boolean>(false);
   const [resetSignal, setResetSignal] = useState<number>(0);
   const [contextLost, setContextLost] = useState<boolean>(false);
 
-  const fixture = useMemo(
+  const arbitraryReport: ArbitraryChiralityReport | null = useMemo(
+    () => (customMolecule ? analyzeParsedMoleculeChirality(customMolecule) : null),
+    [customMolecule]
+  );
+
+  const curatedFixture = useMemo(
     () => buildChiralFixture(sample, { config, pose }),
     [sample, config, pose]
   );
+
+  const fixture: ChiralMoleculeFixture = useMemo(() => {
+    if (!arbitraryReport) return curatedFixture;
+    const resolved = arbitraryReport.resolvedCenters;
+    const unresolvedCount = arbitraryReport.centers.filter((c) => c.status === 'unresolved').length;
+    const mirror = arbitraryReport.mirrorCheck;
+    return {
+      id: sample,
+      formula: arbitraryReport.formula,
+      title: {
+        vi: `${arbitraryReport.name} (Phân tích quang học tự động)`,
+        en: `${arbitraryReport.name} (Arbitrary 3D Chirality Check)`
+      },
+      badge: { vi: 'Phân tử bất kỳ', en: 'Arbitrary Molecule' },
+      classification: resolved.length > 0 ? 'chiral' : 'achiral',
+      isSuperimposableExpected: mirror ? mirror.superimposable : false,
+      atoms: arbitraryReport.atoms,
+      bonds: arbitraryReport.bonds,
+      cipCenters: resolved,
+      summary: {
+        vi:
+          resolved.length > 0
+            ? `Phát hiện ${resolved.length} tâm tứ diện giải được theo CIP (${resolved.map((c) => `C${c.centerIndex + 1}:${c.handedness}`).join(', ')})${unresolvedCount > 0 ? ` và ${unresolvedCount} tâm chưa phân giải ở độ sâu 6.` : '.'}`
+            : unresolvedCount > 0
+              ? `Có ${unresolvedCount} tâm tứ diện chưa phân giải ở độ sâu CIP 6 (hoặc đối xứng phụ thuộc cấu hình); không đoán mò R/S.`
+              : 'Không phát hiện tâm bất đối tứ diện (C/Si 4 nhóm thế khác nhau trong 6 lớp CIP).',
+        en:
+          resolved.length > 0
+            ? `Detected ${resolved.length} CIP-resolved tetrahedral center(s) (${resolved.map((c) => `C${c.centerIndex + 1}:${c.handedness}`).join(', ')})${unresolvedCount > 0 ? ` plus ${unresolvedCount} unresolved tie(s) at depth 6.` : '.'}`
+            : unresolvedCount > 0
+              ? `Found ${unresolvedCount} tetrahedral center(s) tied through CIP depth 6; reported honestly as unresolved rather than guessed.`
+              : 'No tetrahedral stereocenters resolved within bounded CIP depth 6.'
+      },
+      olympiadNote: {
+        vi: mirror
+          ? mirror.exact
+            ? 'Lưu ý khoa học: phép đo RMSD kiểm tra cấu dạng cứng đang hiển thị; một cấu dạng bị đóng băng của phân tử linh hoạt có thể không chồng khít dù đồng phân cấu hình vẫn không quang hoạt.'
+            : `Phép quét đẳng cấu đã đạt giới hạn an toàn ${mirror.cappedAt.toLocaleString()} ánh xạ nên kết quả RMSD là cận trên cho cấu dạng cứng.`
+          : 'Phân tử vượt quá 72 nguyên tử nên bỏ qua phép quét khớp gương toàn cục; vẫn giữ kết quả nhận diện tâm CIP.',
+        en: mirror
+          ? mirror.exact
+            ? 'Scientific note: mirror RMSD tests this rigid conformer only; a frozen conformer of a flexible achiral molecule can score > 0.05 Å without being configurationally chiral.'
+            : `Graph correspondence search hit the ${mirror.cappedAt.toLocaleString()}-mapping cap, so this rigid-conformer RMSD is an upper bound.`
+          : 'Molecule exceeds 72 atoms; global mirror superposition was skipped while preserving local CIP center detection.'
+      },
+      symmetryNote: {
+        vi: 'Phân tích trực tiếp trên tọa độ 3D nạp từ Tra cứu phân tử (PubChem / Built-in / tệp .sdf/.mol).',
+        en: 'Analyzed directly on the live 3D coordinates loaded in Molecule Search (PubChem / Built-in / local .sdf/.mol).'
+      }
+    };
+  }, [arbitraryReport, curatedFixture, sample]);
 
   // Dynamic half-separation guarantees zero atoms cross the x = 0 mirror plane
   const mirrorHalfSep = useMemo(() => {
@@ -189,22 +260,50 @@ export const ChiralityLab: React.FC<ChiralityLabProps> = ({
     return { maxX, maxY, maxZ };
   }, [fixture]);
 
-  const superposition = useMemo(
-    () => evaluateMirrorSuperposition(fixture.atoms, fixture.bonds, [1, 0, 0]),
-    [fixture]
-  );
+  const superposition = useMemo(() => {
+    if (arbitraryReport) {
+      const m = arbitraryReport.mirrorCheck;
+      if (m) {
+        return {
+          rmsd: m.rmsd,
+          superimposable: m.superimposable,
+          quaternion: m.quaternion,
+          det: m.det,
+          correspondenceCount: m.correspondenceCount,
+          exact: m.exact
+        };
+      }
+      return {
+        rmsd: Number.NaN,
+        superimposable: false,
+        quaternion: [1, 0, 0, 0] as [number, number, number, number],
+        det: 1,
+        correspondenceCount: 0,
+        exact: false
+      };
+    }
+    const res = evaluateMirrorSuperposition(curatedFixture.atoms, curatedFixture.bonds, [1, 0, 0]);
+    return {
+      rmsd: res.rmsd,
+      superimposable: res.superimposable,
+      quaternion: res.quaternion,
+      det: res.det,
+      correspondenceCount: res.correspondenceCount,
+      exact: true
+    };
+  }, [arbitraryReport, curatedFixture]);
 
   const activeCipCenter = fixture.cipCenters[cipCenterIdx] ?? fixture.cipCenters[0] ?? null;
   const effectiveCipMode = cipMode && activeCipCenter !== null;
 
   useEffect(() => {
-    if (sample !== 'meso-dichlorobutane') {
+    if (cipCenterIdx >= fixture.cipCenters.length) {
       setCipCenterIdx(0);
     }
-    if (sample === 'tert-butylbenzene') {
+    if (fixture.cipCenters.length === 0) {
       setCipMode(false);
     }
-  }, [sample]);
+  }, [fixture, cipCenterIdx]);
 
   useEffect(() => {
     onStateChange?.({
@@ -212,9 +311,15 @@ export const ChiralityLab: React.FC<ChiralityLabProps> = ({
       config,
       pose,
       cip: effectiveCipMode,
-      center: sample === 'meso-dichlorobutane' && effectiveCipMode ? cipCenterIdx : 0
+      center:
+        !arbitraryReport &&
+        (sample === 'meso-dichlorobutane' || sample === 'chiral-dichlorobutane') &&
+        effectiveCipMode &&
+        cipCenterIdx === 1
+          ? 1
+          : 0
     });
-  }, [sample, config, pose, effectiveCipMode, cipCenterIdx, onStateChange]);
+  }, [arbitraryReport, sample, config, pose, effectiveCipMode, cipCenterIdx, onStateChange]);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const cipOverlayRef = useRef<HTMLDivElement | null>(null);
@@ -579,7 +684,7 @@ export const ChiralityLab: React.FC<ChiralityLabProps> = ({
         if (child.geometry && child.geometry !== geos.sphere) child.geometry.dispose();
         if (child.material && !Array.isArray(child.material)) child.material.dispose();
       }
-      if (fixture.id === 'meso-dichlorobutane') {
+      if (!arbitraryReport && fixture.id === 'meso-dichlorobutane' && fixture.atoms.length >= 2) {
         const c2 = fixture.atoms[0].pos;
         const c3 = fixture.atoms[1].pos;
         const midX = (c2[0] + c3[0]) * 0.5;
@@ -645,8 +750,28 @@ export const ChiralityLab: React.FC<ChiralityLabProps> = ({
     tweenRafRef.current = requestAnimationFrame(tick);
   };
 
-  const rmsdDisplay =
-    superposition.rmsd < 1e-4 ? '0.000' : superposition.rmsd.toFixed(3);
+  const rmsdDisplay = !Number.isFinite(superposition.rmsd)
+    ? 'N/A'
+    : superposition.rmsd < 1e-4
+      ? '0.000'
+      : superposition.rmsd.toFixed(3);
+
+  const showConfigRow =
+    !arbitraryReport &&
+    (sample === 'sec-butylbenzene' ||
+      sample === 'butan-2-ol' ||
+      sample === 'chiral-dichlorobutane' ||
+      sample === 'allene-axial' ||
+      sample === 'alkene-ez');
+
+  const configLabels: [string, string] =
+    sample === 'chiral-dichlorobutane'
+      ? ['(2R,3R)', '(2S,3S)']
+      : sample === 'allene-axial'
+        ? ['(aR)', '(aS)']
+        : sample === 'alkene-ez'
+          ? ['(E)', '(Z)']
+          : ['(R)', '(S)'];
 
   return (
     <main className={`studio-layout ${presentMode ? 'is-presenting' : ''}`}>
@@ -853,21 +978,42 @@ export const ChiralityLab: React.FC<ChiralityLabProps> = ({
           </div>
 
           <section className="monograph-section">
-            <h2 className="section-heading">
-              {locale === 'vi' ? 'Mẫu phân tử đối chứng' : 'Curated Comparison Fixtures'}
-            </h2>
+            <div className="section-head-row">
+              <h2 className="section-heading">
+                {arbitraryReport
+                  ? locale === 'vi'
+                    ? 'Phân tử nạp từ Tra cứu 3D'
+                    : 'Loaded from Molecule Search'
+                  : locale === 'vi'
+                    ? 'Mẫu phân tử đối chứng'
+                    : 'Curated Comparison Fixtures'}
+              </h2>
+              {arbitraryReport && onClearCustomMolecule && (
+                <button
+                  type="button"
+                  className="text-trigger"
+                  onClick={() => {
+                    setSuperpose(0);
+                    onClearCustomMolecule();
+                  }}
+                >
+                  {locale === 'vi' ? 'Về mẫu đối chứng' : 'Back to curated'}
+                </button>
+              )}
+            </div>
             <div className="preset-grid">
               {CHIRALITY_SAMPLE_LIST.map((item) => (
                 <button
                   key={item.id}
                   type="button"
-                  className={`mini-chip ${sample === item.id ? 'is-active' : ''}`}
-                  aria-pressed={sample === item.id}
+                  className={`mini-chip ${!arbitraryReport && sample === item.id ? 'is-active' : ''}`}
+                  aria-pressed={!arbitraryReport && sample === item.id}
                   onClick={() => {
+                    onClearCustomMolecule?.();
                     setSuperpose(0);
                     setSample(item.id);
                     if (item.id === 'butan-2-ol') setConfig('S');
-                    if (item.id === 'sec-butylbenzene') setConfig('R');
+                    else setConfig('R');
                   }}
                 >
                   {locale === 'vi' ? item.shortVi : item.shortEn}
@@ -875,13 +1021,13 @@ export const ChiralityLab: React.FC<ChiralityLabProps> = ({
               ))}
             </div>
 
-            {(sample === 'sec-butylbenzene' || sample === 'butan-2-ol') && (
+            {showConfigRow && (
               <div className="composer-row" style={{ marginTop: '10px' }}>
                 <span className="composer-label">
                   {locale === 'vi' ? 'Cấu hình' : 'Config'}
                 </span>
                 <div className="composer-chips" role="group">
-                  {(['R', 'S'] as ChiralityConfig[]).map((cfg) => (
+                  {(['R', 'S'] as ChiralityConfig[]).map((cfg, idx) => (
                     <button
                       key={cfg}
                       type="button"
@@ -892,14 +1038,14 @@ export const ChiralityLab: React.FC<ChiralityLabProps> = ({
                         setConfig(cfg);
                       }}
                     >
-                      ({cfg})
+                      {configLabels[idx]}
                     </button>
                   ))}
                 </div>
               </div>
             )}
 
-            {sample === 'meso-dichlorobutane' && (
+            {!arbitraryReport && sample === 'meso-dichlorobutane' && (
               <div className="composer-row" style={{ marginTop: '10px' }}>
                 <span className="composer-label">
                   {locale === 'vi' ? 'Cấu dạng' : 'Pose'}
@@ -943,9 +1089,9 @@ export const ChiralityLab: React.FC<ChiralityLabProps> = ({
                       type="button"
                       className={`mini-chip ${cipCenterIdx === idx ? 'is-active' : ''}`}
                       aria-pressed={cipCenterIdx === idx}
-                      onClick={() => setCipCenterIdx(idx === 1 ? 1 : 0)}
+                      onClick={() => setCipCenterIdx(idx)}
                     >
-                      C{idx + 2} ({c.handedness})
+                      {arbitraryReport ? `C${c.centerIndex + 1}` : `C${idx + 2}`} ({c.handedness})
                     </button>
                   ))}
                 </div>
@@ -963,15 +1109,20 @@ export const ChiralityLab: React.FC<ChiralityLabProps> = ({
                   {locale === 'vi' ? 'Kết luận' : 'Result'}
                 </span>
                 <span
-                  className={`stat-value ${superposition.superimposable ? '' : 'stat-value--accent'}`}
+                  className={`stat-value ${!superposition.superimposable && superposition.exact && Number.isFinite(superposition.rmsd) ? 'stat-value--accent' : ''}`}
                 >
-                  {superposition.superimposable
+                  {!Number.isFinite(superposition.rmsd) ||
+                  (!superposition.exact && !superposition.superimposable)
                     ? locale === 'vi'
-                      ? 'Chồng khít (Không quang hoạt)'
-                      : 'Superimposable (Achiral)'
-                    : locale === 'vi'
-                      ? 'Không chồng khít (Quang hoạt)'
-                      : 'Non-superimposable (Chiral)'}
+                      ? 'Chưa kết luận (giới hạn quét)'
+                      : 'Inconclusive (capped/skipped)'
+                    : superposition.superimposable
+                      ? locale === 'vi'
+                        ? 'Chồng khít (Không quang hoạt)'
+                        : 'Superimposable (Achiral)'
+                      : locale === 'vi'
+                        ? 'Không chồng khít (Quang hoạt)'
+                        : 'Non-superimposable (Chiral)'}
                 </span>
               </div>
               <div className="stat-box">
@@ -1007,7 +1158,7 @@ export const ChiralityLab: React.FC<ChiralityLabProps> = ({
               {fixture.symmetryNote[locale]}
             </p>
 
-            {sample === 'butan-2-ol' && (
+            {sample === 'butan-2-ol' && !arbitraryReport && (
               <div style={{ marginTop: '10px' }}>
                 <button
                   type="button"
@@ -1024,6 +1175,8 @@ export const ChiralityLab: React.FC<ChiralityLabProps> = ({
               </div>
             )}
           </section>
+
+          <SelfCheckPanel topic="chirality" locale={locale} />
         </aside>
       )}
     </main>

@@ -40,30 +40,42 @@ import {
   reflectPositions
 } from '../chirality';
 import {
+  analyzeParsedMoleculeChirality,
+  detectArbitraryStereocenters,
+  evaluateBoundedMirrorSuperposition
+} from '../arbitraryChirality';
+import {
   buildDOrbitalMeshData,
+  complexDonorPositions,
   D_ORBITALS,
   deriveCftMetrics,
   OCTAHEDRAL_COMPLEXES,
-  octahedralDonorPositions
+  octahedralDonorPositions,
+  SPECTROCHEMICAL_SERIES
 } from '../crystalField';
 import {
   describeHybridOverlay,
   evaluateHybridAmplitude,
-  idealHybridAxes
+  idealHybridAxes,
+  MULTI_CENTER_MODELS
 } from '../hybridOrbitals';
 import {
   BCC_BASIS,
   bccPackingEfficiency,
   buildBccCell,
   buildCaF2Cell,
+  buildHcpHexPrism,
   buildZnSCell,
   CAF2_BASIS,
   caf2PackingEfficiency,
+  computeHcpPeriodicCN,
   computePeriodicCoordination,
   computeWeightedCountBySpecies,
+  cubicMillerPlaneVertices,
   fccOctahedralVoidMarkers,
   fccTetrahedralVoidMarkers,
   fractionalSiteWeight,
+  hcpPackingEfficiency,
   ZNS_BASIS,
   znsPackingEfficiency
 } from '../crystalLattices';
@@ -71,8 +83,12 @@ import {
   ADAMANTANE_STAGES,
   ADAMANTANE_TRANSITIONS,
   computeCycleRank,
+  computeElementFormulaDelta,
+  parseCustomSchemeInput,
+  PRELOG_STAGES,
   verifyEndoOrientation
 } from '../adamantanePathway';
+import { SELF_CHECK_QUESTIONS } from '../selfChecks';
 import { BUNDLED_MOLECULES, findBundledMolecule } from '../bundledMolecules';
 import { buildCacheKey } from '../moleculeCache';
 import { parseLessonStateFromSearch, serializeLessonStateToSearch } from '../../lessonState';
@@ -718,14 +734,16 @@ describe('IRC multi-frame XYZ & Molecule Explorer parser integrity', () => {
       labels: true,
       rulers: true,
       orbitals: true,
-      vsepr: { single: 3, double: 0, lone: 1, hybrid: false },
+      vsepr: { single: 3, double: 0, lone: 1, hybrid: false, multiCenter: 'single' },
       crystal: 'nacl',
       cage: false,
       voids: 'none',
+      miller: 'none',
       exploreCid: null,
       exploreBundled: null,
       chirality: { sample: 'sec-butylbenzene', config: 'R', pose: 'anti', cip: false, center: 0 },
-      field: { complex: 'fe-h2o-2', orbital: 'z2', elongation: 0 },
+      field: { geometry: 'oh', complex: 'fe-h2o-2', orbital: 'z2', elongation: 0 },
+      pathwayRoute: 'schleyer',
       pathwayStep: 'A'
     });
     const parsedRxn = parseLessonStateFromSearch(rxnSearch);
@@ -749,7 +767,13 @@ describe('IRC multi-frame XYZ & Molecule Explorer parser integrity', () => {
     expect(parsedCrystal.cage).toBe(true);
 
     const invalidVsepr = parseLessonStateFromSearch('?mode=vsepr&s=3&d=0&e=3');
-    expect(invalidVsepr.vsepr).toEqual({ single: 3, double: 0, lone: 1, hybrid: false });
+    expect(invalidVsepr.vsepr).toEqual({
+      single: 3,
+      double: 0,
+      lone: 1,
+      hybrid: false,
+      multiCenter: 'single'
+    });
   });
 });
 
@@ -883,23 +907,31 @@ describe('v1.1–v1.3 Olympiad Scientific & Engineering Invariants', () => {
       expect(mesh.negativeIndices.length).toBeGreaterThan(0);
     }
 
-    // Verify all 6 curated octahedral complexes
-    const expected: Record<string, { d: number; cfse: number; n: number; mu: number }> = {
-      'fe-h2o-2': { d: 6, cfse: -0.4, n: 4, mu: Math.sqrt(24) },
-      'fe-cn-4': { d: 6, cfse: -2.4, n: 0, mu: 0 },
-      'fe-f-3': { d: 5, cfse: 0.0, n: 5, mu: Math.sqrt(35) },
-      'fe-cn-3': { d: 5, cfse: -2.0, n: 1, mu: Math.sqrt(3) },
-      'cr-h2o-3': { d: 3, cfse: -1.2, n: 3, mu: Math.sqrt(15) },
-      'cu-jt': { d: 9, cfse: -0.6, n: 1, mu: Math.sqrt(3) }
+    // Verify all 10 curated complexes (Oh, Td, D4h)
+    const expected: Record<string, { d: number; cfse: number; unit: 'Δₒ' | 'Δₜ' | null; n: number; mu: number }> = {
+      'fe-h2o-2': { d: 6, cfse: -0.4, unit: 'Δₒ', n: 4, mu: Math.sqrt(24) },
+      'fe-cn-4': { d: 6, cfse: -2.4, unit: 'Δₒ', n: 0, mu: 0 },
+      'fe-f-3': { d: 5, cfse: 0.0, unit: 'Δₒ', n: 5, mu: Math.sqrt(35) },
+      'fe-cn-3': { d: 5, cfse: -2.0, unit: 'Δₒ', n: 1, mu: Math.sqrt(3) },
+      'cr-h2o-3': { d: 3, cfse: -1.2, unit: 'Δₒ', n: 3, mu: Math.sqrt(15) },
+      'cu-jt': { d: 9, cfse: -0.6, unit: 'Δₒ', n: 1, mu: Math.sqrt(3) },
+      'co-cl-4': { d: 7, cfse: -1.2, unit: 'Δₜ', n: 3, mu: Math.sqrt(15) },
+      'fe-cl-4': { d: 5, cfse: 0.0, unit: 'Δₜ', n: 5, mu: Math.sqrt(35) },
+      'ni-cn-4': { d: 8, cfse: 0.0, unit: null, n: 0, mu: 0 },
+      'pt-cisplatin': { d: 8, cfse: 0.0, unit: null, n: 0, mu: 0 }
     };
     for (const c of OCTAHEDRAL_COMPLEXES) {
-      const m = deriveCftMetrics(c.occupancy);
+      const m = deriveCftMetrics(c.occupancy, c.geometry);
       const exp = expected[c.id];
       expect(m.totalD).toBe(exp.d);
+      expect(m.cfseUnit).toBe(exp.unit);
       expect(m.cfseDeltaO).toBeCloseTo(exp.cfse, 8);
       expect(m.unpairedCount).toBe(exp.n);
       expect(m.spinOnlyMuBM).toBeCloseTo(exp.mu, 6);
     }
+    expect(complexDonorPositions('td').length).toBe(4);
+    expect(complexDonorPositions('d4h').length).toBe(4);
+    expect(SPECTROCHEMICAL_SERIES.length).toBe(7);
 
     // Axial elongation affects ONLY ±z donors
     const jtDonors = octahedralDonorPositions(2.55, 0.2);
@@ -1092,5 +1124,172 @@ describe('v1.1–v1.3 Olympiad Scientific & Engineering Invariants', () => {
     expect(path.pathwayStep).toBe('C');
     expect(path.present).toBe(true);
     expect(serializeLessonStateToSearch(path)).toContain('lesson=pathway&step=C');
+  });
+
+  it('v2.0 Expansions: arbitrary CIP, diastereomer/allene/E-Z, multi-center hybrids, HCP+Miller, Prelog-Seiwerth, custom pathway, and self-checks', () => {
+    // 1. Arbitrary CIP on Ethanol (0 centers) and sec-butylbenzene (exact R vs S detected automatically!)
+    const ethReport = analyzeParsedMoleculeChirality(BUILTIN_ETHANOL);
+    expect(ethReport.centers.length).toBe(0);
+    expect(ethReport.mirrorCheck?.superimposable).toBe(true);
+
+    const gR = buildChiralFixture('sec-butylbenzene', { config: 'R' });
+    const gS = buildChiralFixture('sec-butylbenzene', { config: 'S' });
+    const detR = detectArbitraryStereocenters(gR.atoms, gR.bonds);
+    const detS = detectArbitraryStereocenters(gS.atoms, gS.bonds);
+    expect(detR.map((c) => c.status)).toEqual(['R']);
+    expect(detS.map((c) => c.status)).toEqual(['S']);
+
+    const cappedCheck = evaluateBoundedMirrorSuperposition(gR.atoms, gR.bonds, 4096);
+    expect(cappedCheck.exact).toBe(true);
+    expect(cappedCheck.superimposable).toBe(false);
+    expect(Math.abs(cappedCheck.det - 1)).toBeLessThan(1e-8);
+
+    // Regression: IUPAC multiple-bond phantom duplicates — -CH2CHO MUST outrank -CH2CH2OH!
+    // Stereocenter C0 bonded to: Cl (1), -CH2CHO (2), -CH2CH2OH (3), H (4)
+    const aldAtoms = [
+      { id: 'c0', element: 'C', pos: [0, 0, 0] as [number, number, number] },
+      { id: 'cl', element: 'Cl', pos: [0, 1.77, 0] as [number, number, number] },
+      { id: 'c_ald1', element: 'C', pos: [1.45, -0.5, 0] as [number, number, number] },
+      { id: 'c_alc1', element: 'C', pos: [-0.72, -0.5, 1.25] as [number, number, number] },
+      { id: 'h0', element: 'H', pos: [-0.52, -0.36, -0.9] as [number, number, number] },
+      { id: 'c_ald2', element: 'C', pos: [2.5, 0.5, 0] as [number, number, number] },
+      { id: 'o_ald', element: 'O', pos: [3.6, 0.2, 0] as [number, number, number] },
+      { id: 'h_ald', element: 'H', pos: [2.4, 1.5, 0] as [number, number, number] },
+      { id: 'c_alc2', element: 'C', pos: [-1.8, 0.4, 1.8] as [number, number, number] },
+      { id: 'o_alc', element: 'O', pos: [-2.8, 0.1, 2.5] as [number, number, number] },
+      { id: 'h_alc', element: 'H', pos: [-3.4, 0.7, 2.8] as [number, number, number] }
+    ];
+    const aldBonds = [
+      { a: 0, b: 1, order: 1 as const },
+      { a: 0, b: 2, order: 1 as const },
+      { a: 0, b: 3, order: 1 as const },
+      { a: 0, b: 4, order: 1 as const },
+      { a: 2, b: 5, order: 1 as const },
+      { a: 5, b: 6, order: 2 as const },
+      { a: 5, b: 7, order: 1 as const },
+      { a: 3, b: 8, order: 1 as const },
+      { a: 8, b: 9, order: 1 as const },
+      { a: 9, b: 10, order: 1 as const }
+    ];
+    const aldDet = detectArbitraryStereocenters(aldAtoms, aldBonds);
+    expect(aldDet.length).toBe(1);
+    expect(aldDet[0].cipSpec?.priorityIndices).toEqual([1, 2, 3, 4]); // Cl > CH2CHO > CH2CH2OH > H
+
+    // Regression: 20-carbon alternating-numbered symmetric ring must never stall mirror check (< 100 ms)
+    const ring20Atoms = Array.from({ length: 20 }, (_, i) => {
+      const k = (i * 7) % 20;
+      const ang = (k * 2 * Math.PI) / 20;
+      return {
+        id: `r_${i}`,
+        element: 'C',
+        pos: [3 * Math.cos(ang), 3 * Math.sin(ang), 0] as [number, number, number]
+      };
+    });
+    const inv20 = new Map<number, number>();
+    for (let i = 0; i < 20; i++) inv20.set((i * 7) % 20, i);
+    const ring20Bonds = Array.from({ length: 20 }, (_, k) => ({
+      a: inv20.get(k)!,
+      b: inv20.get((k + 1) % 20)!,
+      order: 1 as const
+    }));
+    const t0 = performance.now();
+    const r20Res = evaluateBoundedMirrorSuperposition(ring20Atoms, ring20Bonds, 4096);
+    expect(performance.now() - t0).toBeLessThan(100);
+    expect(r20Res.superimposable).toBe(true);
+
+    // 2. Curated stereochemistry expansions: (2R,3R) diastereomer, axial allene, E/Z alkene
+    const c2Chiral = buildChiralFixture('chiral-dichlorobutane', { config: 'R' });
+    expect(c2Chiral.cipCenters.map((c) => c.handedness)).toEqual(['R', 'R']);
+    const c2Res = evaluateMirrorSuperposition(c2Chiral.atoms, c2Chiral.bonds);
+    expect(c2Res.superimposable).toBe(false);
+    expect(c2Res.rmsd).toBeGreaterThan(0.5);
+
+    const allene = buildChiralFixture('allene-axial', { config: 'R' });
+    expect(allene.cipCenters.length).toBe(0);
+    const alleneRes = evaluateMirrorSuperposition(allene.atoms, allene.bonds);
+    expect(alleneRes.superimposable).toBe(false);
+    expect(alleneRes.rmsd).toBeGreaterThan(0.5);
+
+    for (const cfg of ['R', 'S'] as const) {
+      const ez = buildChiralFixture('alkene-ez', { config: cfg });
+      const ezRes = evaluateMirrorSuperposition(ez.atoms, ez.bonds);
+      expect(ezRes.superimposable).toBe(true);
+      expect(ezRes.rmsd).toBeLessThan(1e-6);
+    }
+
+    // 3. Multi-center hybrids (C2H4, C2H2, C6H6)
+    expect(MULTI_CENTER_MODELS.ethene.atoms.length).toBe(6);
+    expect(MULTI_CENTER_MODELS.ethyne.atoms.length).toBe(4);
+    expect(MULTI_CENTER_MODELS.benzene.atoms.length).toBe(12);
+    expect(MULTI_CENTER_MODELS.benzene.delocalizedRingRadius).toBeCloseTo(1.395, 3);
+
+    // 4. Ideal HCP (CN = 12, 74.05%, 17 hex-prism sites, exact A-B nearest neighbor = 1.0000 a) & Cubic Miller planes
+    const hcp = buildHcpHexPrism();
+    expect(hcp.atoms.length).toBe(17);
+    const aAtoms = hcp.atoms.filter((a) => a.layer === 'A');
+    const bAtoms = hcp.atoms.filter((a) => a.layer === 'B');
+    for (const b of bAtoms) {
+      let minD = Infinity;
+      for (const a of aAtoms) {
+        minD = Math.min(minD, distance3(a.pos, b.pos));
+      }
+      expect(minD).toBeCloseTo(1.0, 5);
+    }
+    expect(computeHcpPeriodicCN()).toBe(12);
+    expect(hcpPackingEfficiency()).toBeCloseTo(0.74048, 4);
+    expect(cubicMillerPlaneVertices('100').length).toBe(4);
+    expect(cubicMillerPlaneVertices('110').length).toBe(4);
+    expect(cubicMillerPlaneVertices('111').length).toBe(3);
+
+    // 5. Prelog-Seiwerth final 3 stages exact valences & Custom Scheme Parser + Formula Delta
+    expect(PRELOG_STAGES.map((s) => s.formula)).toEqual(['C₁₂H₁₆O₄', 'C₁₀H₁₄Br₂', 'C₁₀H₁₆']);
+    for (const st of PRELOG_STAGES) {
+      const vals = new Array<number>(st.atoms.length).fill(0);
+      for (const b of st.bonds) {
+        vals[b.a] += b.order;
+        vals[b.b] += b.order;
+      }
+      st.atoms.forEach((a, i) => {
+        const expV = a.element === 'C' ? 4 : a.element === 'O' ? 2 : 1;
+        expect(vals[i]).toBe(expV);
+      });
+    }
+
+    const parsedScheme = parseCustomSchemeInput('benzene -[HNO3/H2SO4]-> nitrobenzene -[Fe/HCl]-> aniline');
+    expect(parsedScheme).toEqual([
+      { query: 'benzene', reagentToNext: 'HNO3/H2SO4' },
+      { query: 'nitrobenzene', reagentToNext: 'Fe/HCl' },
+      { query: 'aniline' }
+    ]);
+    expect(
+      computeElementFormulaDelta(
+        ['C', 'C', 'C', 'C', 'C', 'C', 'H', 'H', 'H', 'H', 'H', 'H'],
+        ['C', 'C', 'C', 'C', 'C', 'C', 'H', 'H', 'H', 'H', 'H', 'N', 'O', 'O']
+      )
+    ).toBe('−1 H, +2 O, +1 N');
+
+    // 6. Self-check questions integrity & zero EN diacritic leaks
+    expect(SELF_CHECK_QUESTIONS.length).toBe(8);
+    for (const q of SELF_CHECK_QUESTIONS) {
+      expect(q.options.some((o) => o.id === q.correctId)).toBe(true);
+      expect(/[ăâđêôơưàáạảãèéẹẻẽìíịỉĩòóọỏõùúụủũỳýỵỷỹ]/i.test(q.prompt.en)).toBe(false);
+    }
+
+    // 7. v2.0 URL round-trips
+    const tdUrl = parseLessonStateFromSearch('?mode=vsepr&lesson=field&geo=td&complex=co-cl-4&orb=xy');
+    expect(tdUrl.field.geometry).toBe('td');
+    expect(serializeLessonStateToSearch(tdUrl)).toContain('geo=td&complex=co-cl-4');
+
+    const hcpUrl = parseLessonStateFromSearch('?mode=crystals&crystal=hcp&miller=111');
+    expect(hcpUrl.crystal).toBe('hcp');
+    expect(hcpUrl.miller).toBe('none'); // Miller ignored on HCP
+
+    const fccMiller = parseLessonStateFromSearch('?mode=crystals&crystal=fcc&miller=111');
+    expect(fccMiller.miller).toBe('111');
+    expect(serializeLessonStateToSearch(fccMiller)).toContain('miller=111');
+
+    const mcBenz = parseLessonStateFromSearch('?mode=vsepr&mc=benzene');
+    expect(mcBenz.vsepr.multiCenter).toBe('benzene');
+    expect(serializeLessonStateToSearch(mcBenz)).toContain('mc=benzene');
   });
 });

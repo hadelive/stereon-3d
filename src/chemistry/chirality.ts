@@ -24,7 +24,7 @@ export interface ChiralAtom {
 export interface ChiralBond {
   a: number;
   b: number;
-  order: 1 | 1.5 | 2;
+  order: 1 | 1.5 | 2 | 3;
 }
 
 export interface CipCenterSpec {
@@ -1022,6 +1022,299 @@ function buildMesoDichlorobutane(pose: MesoPose): ChiralMoleculeFixture {
   };
 }
 
+function buildChiralDichlorobutane(config: ChiralityConfig): ChiralMoleculeFixture {
+  // Exact C2-symmetric (2R,3R) or (2S,3S)-2,3-dichlorobutane (diastereomer of meso)
+  const c2: Vec3 = [0, 0, -0.77];
+  const c3: Vec3 = [0, 0, 0.77];
+  const [rawCl, rawMe, rawH] = tetrahedralTriad(c3, c2, 30, 1, [0, 1, 0]);
+  const dCl = normVec3(subVec3(rawCl, c2));
+  const dMe = normVec3(subVec3(rawMe, c2));
+  const dH = normVec3(subVec3(rawH, c2));
+
+  let cl2Pos = addVec3(c2, scaleVec3(dCl, 1.77));
+  let me2Pos = addVec3(c2, scaleVec3(dMe, 1.535));
+  let h2Pos = addVec3(c2, scaleVec3(dH, 1.09));
+
+  if (cipHandedness(c2, cl2Pos, c3, me2Pos, h2Pos) !== 'R') {
+    cl2Pos = [-cl2Pos[0], cl2Pos[1], cl2Pos[2]];
+    me2Pos = [-me2Pos[0], me2Pos[1], me2Pos[2]];
+    h2Pos = [-h2Pos[0], h2Pos[1], h2Pos[2]];
+  }
+  const me2Hs = tetrahedralTriad(c2, me2Pos, 60, 1.09, [0, 0, 1]);
+
+  // Proper C2 rotation by 180 deg around y-axis: (x, y, z) -> (-x, y, -z) preserves R at C3!
+  const rotC2 = (p: Vec3): Vec3 => [-p[0], p[1], -p[2]];
+  const atoms: ChiralAtom[] = [
+    { id: 'c2', element: 'C', pos: c2, label: `C2 (${config})` },
+    { id: 'c3', element: 'C', pos: c3, label: `C3 (${config})` },
+    { id: 'cl2', element: 'Cl', pos: cl2Pos, label: 'Cl' },
+    { id: 'me2', element: 'C', pos: me2Pos, label: 'CH₃' },
+    { id: 'h2', element: 'H', pos: h2Pos, label: 'H' },
+    { id: 'cl3', element: 'Cl', pos: rotC2(cl2Pos), label: 'Cl' },
+    { id: 'me3', element: 'C', pos: rotC2(me2Pos), label: 'CH₃' },
+    { id: 'h3', element: 'H', pos: rotC2(h2Pos), label: 'H' },
+    ...me2Hs.map((p, k) => ({ id: `h_me2_${k}`, element: 'H', pos: p })),
+    ...me2Hs.map((p, k) => ({ id: `h_me3_${k}`, element: 'H', pos: rotC2(p) }))
+  ];
+
+  if (config === 'S') {
+    const refl = reflectPositions(atoms.map((a) => a.pos), [1, 0, 0], [0, 0, 0]);
+    refl.forEach((p, i) => {
+      atoms[i].pos = p;
+    });
+  }
+
+  const cent = computeCentroid(atoms.map((a) => a.pos));
+  for (const a of atoms) a.pos = subVec3(a.pos, cent);
+
+  const bonds: ChiralBond[] = [
+    { a: 0, b: 1, order: 1 },
+    { a: 0, b: 2, order: 1 },
+    { a: 0, b: 3, order: 1 },
+    { a: 0, b: 4, order: 1 },
+    { a: 1, b: 5, order: 1 },
+    { a: 1, b: 6, order: 1 },
+    { a: 1, b: 7, order: 1 },
+    { a: 3, b: 8, order: 1 },
+    { a: 3, b: 9, order: 1 },
+    { a: 3, b: 10, order: 1 },
+    { a: 6, b: 11, order: 1 },
+    { a: 6, b: 12, order: 1 },
+    { a: 6, b: 13, order: 1 }
+  ];
+
+  const c2Hand = cipHandedness(atoms[0].pos, atoms[2].pos, atoms[1].pos, atoms[3].pos, atoms[4].pos);
+  const c3Hand = cipHandedness(atoms[1].pos, atoms[5].pos, atoms[0].pos, atoms[6].pos, atoms[7].pos);
+
+  return {
+    id: 'chiral-dichlorobutane',
+    formula: 'C₄H₈Cl₂',
+    title: {
+      vi: `(${c2Hand === 'R' ? '2R,3R' : '2S,3S'})-2,3-Dichlorobutane (Đối lập Meso)`,
+      en: `(${c2Hand === 'R' ? '2R,3R' : '2S,3S'})-2,3-Dichlorobutane (Chiral Diastereomer)`
+    },
+    badge: { vi: 'Diastereomer quang hoạt', en: 'Chiral Diastereomer' },
+    classification: 'chiral',
+    isSuperimposableExpected: false,
+    config: c2Hand,
+    atoms,
+    bonds,
+    cipCenters: [
+      {
+        centerIndex: 0,
+        priorityIndices: [2, 1, 3, 4],
+        priorityLabels: ['1: Cl', '2: CHClMe', '3: Me', '4: H'],
+        handedness: c2Hand,
+        signedDet: cipSignedDeterminant(atoms[2].pos, atoms[1].pos, atoms[3].pos, atoms[4].pos)
+      },
+      {
+        centerIndex: 1,
+        priorityIndices: [5, 0, 6, 7],
+        priorityLabels: ['1: Cl', '2: CHClMe', '3: Me', '4: H'],
+        handedness: c3Hand,
+        signedDet: cipSignedDeterminant(atoms[5].pos, atoms[0].pos, atoms[6].pos, atoms[7].pos)
+      }
+    ],
+    summary: {
+      vi: 'Đồng phân không đối quang (diastereomer) của meso-(2R,3S). Dù có trục quay đối xứng C₂, cả hai tâm đều cùng cấu hình nên phân tử không có tâm i hay mặt phẳng gương σ và vẫn quang hoạt.',
+      en: 'Chiral diastereomer of meso-(2R,3S). Even though it possesses a proper C₂ rotational axis, both centers share the same configuration, so it lacks any mirror plane or inversion center and remains chiral.'
+    },
+    olympiadNote: {
+      vi: 'Quy tắc vàng lập thể: có trục đối xứng quay thực C₂ KHÔNG đủ để kết luận không quang hoạt — chỉ mặt phẳng gương σ, tâm i, hoặc trục phản xạ quay Sₙ mới triệt tiêu tính quang hoạt.',
+      en: 'Key symmetry rule: a proper C₂ axis alone never makes a molecule achiral; only improper symmetry elements (σ, i, or Sₙ) guarantee achirality.'
+    },
+    symmetryNote: {
+      vi: 'So sánh trực tiếp với Meso 2,3-Cl₂: hai tâm cùng cấu hình (2R,3R hoặc 2S,3S) không thể chồng khít lên ảnh gương.',
+      en: 'Compare directly against Meso 2,3-Cl₂: matching stereocenters (2R,3R or 2S,3S) yield a non-superimposable mirror pair.'
+    }
+  };
+}
+
+function buildAxialAllene(config: ChiralityConfig): ChiralMoleculeFixture {
+  // 1,3-Dichloropropa-1,2-diene (ClHC=C=CHCl): orthogonal terminal planes -> axial chirality (aR / aS)
+  const cc = 1.31;
+  const ccl = 1.72;
+  const ch = 1.08;
+  const sin60 = Math.sqrt(3) / 2;
+  const cos60 = 0.5;
+
+  const c1: Vec3 = [0, 0, -cc];
+  const c2: Vec3 = [0, 0, 0];
+  const c3: Vec3 = [0, 0, cc];
+
+  // Front plane (xz) on C1, Rear plane (yz) orthogonal on C3
+  const cl1: Vec3 = [ccl * sin60, 0, -cc - ccl * cos60];
+  const h1: Vec3 = [-ch * sin60, 0, -cc - ch * cos60];
+  const cl3: Vec3 = [0, ccl * sin60, cc + ccl * cos60];
+  const h3: Vec3 = [0, -ch * sin60, cc + ch * cos60];
+
+  const atoms: ChiralAtom[] = [
+    { id: 'c1', element: 'C', pos: c1, label: 'C1' },
+    { id: 'c2', element: 'C', pos: c2, label: 'C2 (sp)' },
+    { id: 'c3', element: 'C', pos: c3, label: 'C3' },
+    { id: 'cl1', element: 'Cl', pos: cl1, label: 'Cl' },
+    { id: 'h1', element: 'H', pos: h1, label: 'H' },
+    { id: 'cl3', element: 'Cl', pos: cl3, label: 'Cl' },
+    { id: 'h3', element: 'H', pos: h3, label: 'H' }
+  ];
+
+  // Check axial handedness along C1 -> C3: priorities 1=Cl1, 2=H1 (front), 3=Cl3, 4=H3 (rear)
+  const currentHand = cipSignedDeterminant(cl1, h1, cl3, h3) < 0 ? 'R' : 'S';
+  if (currentHand !== config) {
+    const refl = reflectPositions(atoms.map((a) => a.pos), [1, 0, 0], [0, 0, 0]);
+    refl.forEach((p, i) => {
+      atoms[i].pos = p;
+    });
+  }
+
+  const cent = computeCentroid(atoms.map((a) => a.pos));
+  for (const a of atoms) a.pos = subVec3(a.pos, cent);
+
+  const bonds: ChiralBond[] = [
+    { a: 0, b: 1, order: 2 },
+    { a: 1, b: 2, order: 2 },
+    { a: 0, b: 3, order: 1 },
+    { a: 0, b: 4, order: 1 },
+    { a: 2, b: 5, order: 1 },
+    { a: 2, b: 6, order: 1 }
+  ];
+
+  const axialLabel = config === 'R' ? 'aR' : 'aS';
+
+  return {
+    id: 'allene-axial',
+    formula: 'C₃H₂Cl₂',
+    title: {
+      vi: `(${axialLabel})-1,3-Dichloropropa-1,2-diene (Quang học trục Allene)`,
+      en: `(${axialLabel})-1,3-Dichloropropa-1,2-diene (Axial Chirality)`
+    },
+    badge: { vi: 'Quang học trục (Allene)', en: 'Axial Chirality' },
+    classification: 'chiral',
+    isSuperimposableExpected: false,
+    config,
+    atoms,
+    bonds,
+    cipCenters: [],
+    summary: {
+      vi: 'Không hề có nguyên tử carbon bất đối sp³ nào, nhưng hai nối đôi liền kề C=C=C buộc hai mặt phẳng đầu mút (Cl–C1–H và Cl–C3–H) vuông góc 90° nhau → tạo trục bất đối và tính quang học (aR / aS).',
+      en: 'Contains zero tetrahedral stereocenters, yet the cumulated C=C=C double bonds lock the two terminal planes (Cl–C1–H and Cl–C3–H) at 90° to one another, creating a chiral axis (aR / aS).'
+    },
+    olympiadNote: {
+      vi: 'Kinh điển trong đề HSG Quốc gia & IChO: điều kiện để allene R¹R²C=C=CR³R⁴ quang hoạt là R¹ ≠ R² và R³ ≠ R⁴ (không cần R¹ khác R³).',
+      en: 'Classic Olympiad stereochemistry: an allene R¹R²C=C=CR³R⁴ is chiral whenever R¹ ≠ R² and R³ ≠ R⁴ (R¹ and R³ may even be identical, as here with Cl).'
+    },
+    symmetryNote: {
+      vi: `Cấu hình trục (${axialLabel}): nhìn dọc trục C1=C2=C3, hai nhóm đầu gần ưu tiên cao hơn hai nhóm đầu xa (1: Cl₁ > 2: H₁ > 3: Cl₃ > 4: H₃).`,
+      en: `Axial descriptor (${axialLabel}): sighting along C1=C2=C3, near substituents outrank far substituents (1: Cl₁ > 2: H₁ > 3: Cl₃ > 4: H₃).`
+    }
+  };
+}
+
+function buildAlkeneEZ(config: ChiralityConfig): ChiralMoleculeFixture {
+  // Planar (E) [config='R'] vs (Z) [config='S']-2-chlorobut-2-ene: exact sigma_xy plane (z=0) -> achiral!
+  const isE = config === 'R';
+  const ccDouble = 1.34;
+  const ccl = 1.73;
+  const cme = 1.50;
+  const ch = 1.085;
+  const sin60 = Math.sqrt(3) / 2;
+  const cos60 = 0.5;
+
+  const c2: Vec3 = [-ccDouble / 2, 0, 0];
+  const c3: Vec3 = [ccDouble / 2, 0, 0];
+
+  // On C2: Cl (+y), Me2 (-y). On C3: for (E), Me3 (-y) [opposite Cl], H (+y); for (Z), Me3 (+y) [same side as Cl], H (-y).
+  const clPos: Vec3 = [c2[0] - ccl * cos60, ccl * sin60, 0];
+  const me2Pos: Vec3 = [c2[0] - cme * cos60, -cme * sin60, 0];
+  const me3Sign = isE ? -1 : 1;
+  const me3Pos: Vec3 = [c3[0] + cme * cos60, me3Sign * cme * sin60, 0];
+  const h3Pos: Vec3 = [c3[0] + ch * cos60, -me3Sign * ch * sin60, 0];
+
+  // Build symmetric methyl H's (one in z = 0 plane, two symmetric at ±z) so exact sigma_xy mirror plane holds!
+  const symmetricMethylHs = (parent: Vec3, me: Vec3): [Vec3, Vec3, Vec3] => {
+    const axis = normVec3(subVec3(me, parent));
+    const inPlanePerp = normVec3([-axis[1], axis[0], 0]);
+    const tilt = ((180 - 109.47122) * Math.PI) / 180;
+    const hCos = Math.cos(tilt);
+    const hSin = Math.sin(tilt);
+    const out: Vec3[] = [];
+    for (let k = 0; k < 3; k++) {
+      const phi = (k * 2 * Math.PI) / 3;
+      const dir = addVec3(
+        scaleVec3(axis, hCos),
+        addVec3(scaleVec3(inPlanePerp, hSin * Math.cos(phi)), [0, 0, hSin * Math.sin(phi)])
+      );
+      out.push(addVec3(me, scaleVec3(dir, 1.09)));
+    }
+    return [out[0], out[1], out[2]];
+  };
+
+  const me2Hs = symmetricMethylHs(c2, me2Pos);
+  const me3Hs = symmetricMethylHs(c3, me3Pos);
+
+  const atoms: ChiralAtom[] = [
+    { id: 'c2', element: 'C', pos: c2, label: 'C2' },
+    { id: 'c3', element: 'C', pos: c3, label: 'C3' },
+    { id: 'cl2', element: 'Cl', pos: clPos, label: 'Cl (1)' },
+    { id: 'me2', element: 'C', pos: me2Pos, label: 'CH₃ (2)' },
+    { id: 'me3', element: 'C', pos: me3Pos, label: 'CH₃ (1)' },
+    { id: 'h3', element: 'H', pos: h3Pos, label: 'H (2)' },
+    ...me2Hs.map((p, k) => ({ id: `h_me2_${k}`, element: 'H', pos: p })),
+    ...me3Hs.map((p, k) => ({ id: `h_me3_${k}`, element: 'H', pos: p }))
+  ];
+
+  const cent = computeCentroid(atoms.map((a) => a.pos));
+  for (const a of atoms) a.pos = subVec3(a.pos, cent);
+
+  const bonds: ChiralBond[] = [
+    { a: 0, b: 1, order: 2 },
+    { a: 0, b: 2, order: 1 },
+    { a: 0, b: 3, order: 1 },
+    { a: 1, b: 4, order: 1 },
+    { a: 1, b: 5, order: 1 },
+    { a: 3, b: 6, order: 1 },
+    { a: 3, b: 7, order: 1 },
+    { a: 3, b: 8, order: 1 },
+    { a: 4, b: 9, order: 1 },
+    { a: 4, b: 10, order: 1 },
+    { a: 4, b: 11, order: 1 }
+  ];
+
+  const ezTag = isE ? 'E' : 'Z';
+
+  return {
+    id: 'alkene-ez',
+    formula: 'C₄H₇Cl',
+    title: {
+      vi: `(${ezTag})-2-Chlorobut-2-ene (Đồng phân hình học E/Z)`,
+      en: `(${ezTag})-2-Chlorobut-2-ene (E/Z Geometric Isomer)`
+    },
+    badge: { vi: `Hình học (${ezTag})`, en: `Geometric (${ezTag})` },
+    classification: 'achiral',
+    isSuperimposableExpected: true,
+    config,
+    atoms,
+    bonds,
+    cipCenters: [],
+    summary: {
+      vi: isE
+        ? 'Đồng phân (E): hai nhóm ưu tiên cao nhất ở hai đầu nối đôi (Cl trên C2 và CH₃ trên C3) nằm khác phía. Mặt phẳng chứa liên kết C=C chính là mặt phẳng gương nội phân tử σ → không quang hoạt (RMSD = 0.000 Å).'
+        : 'Đồng phân (Z): hai nhóm ưu tiên cao nhất (Cl trên C2 và CH₃ trên C3) nằm cùng phía. Vì toàn bộ khung C=C phẳng nằm trên mặt phẳng đối xứng σ, phân tử chồng khít với ảnh gương (RMSD = 0.000 Å).',
+      en: isE
+        ? '(E) isomer: highest-priority groups at each double-bond carbon (Cl on C2, CH₃ on C3) lie on opposite sides. The alkene plane itself is an internal mirror plane σ, making it achiral (RMSD = 0.000 Å).'
+        : '(Z) isomer: highest-priority groups (Cl on C2, CH₃ on C3) lie on the same side. Because the alkene plane is a symmetry mirror plane σ, it superimposes onto its mirror image (RMSD = 0.000 Å).'
+    },
+    olympiadNote: {
+      vi: 'Cặp (E) và (Z) là đồng phân lập thể không phải đối quang (diastereomer), có nhiệt độ sôi và tính chất vật lý khác nhau, và cả hai đều không quang hoạt.',
+      en: '(E) and (Z) isomers are diastereomers (not enantiomers): they have distinct physical properties and both are achiral.'
+    },
+    symmetryNote: {
+      vi: 'Thứ tự ưu tiên CIP: trên C2 (Cl > CH₃), trên C3 (CH₃ > H).',
+      en: 'CIP priorities: at C2 (Cl > CH₃), at C3 (CH₃ > H).'
+    }
+  };
+}
+
 export function buildChiralFixture(
   sample: ChiralitySampleId,
   options?: { config?: ChiralityConfig; pose?: MesoPose }
@@ -1029,6 +1322,9 @@ export function buildChiralFixture(
   if (sample === 'tert-butylbenzene') return buildTertButylbenzene();
   if (sample === 'sec-butylbenzene') return buildSecButylbenzene(options?.config ?? 'R');
   if (sample === 'butan-2-ol') return buildButan2Ol(options?.config ?? 'S');
+  if (sample === 'chiral-dichlorobutane') return buildChiralDichlorobutane(options?.config ?? 'R');
+  if (sample === 'allene-axial') return buildAxialAllene(options?.config ?? 'R');
+  if (sample === 'alkene-ez') return buildAlkeneEZ(options?.config ?? 'R');
   return buildMesoDichlorobutane(options?.pose ?? 'anti');
 }
 
@@ -1041,5 +1337,8 @@ export const CHIRALITY_SAMPLE_LIST: Array<{
   { id: 'sec-butylbenzene', shortVi: 'G: sec-BuPh', shortEn: 'G: sec-BuPh', tag: 'G' },
   { id: 'tert-butylbenzene', shortVi: 'E: t-BuPh', shortEn: 'E: t-BuPh', tag: 'E' },
   { id: 'butan-2-ol', shortVi: 'Butan-2-ol', shortEn: 'Butan-2-ol', tag: 'SN2' },
-  { id: 'meso-dichlorobutane', shortVi: 'Meso 2,3-Cl₂', shortEn: 'Meso 2,3-Cl₂', tag: 'Meso' }
+  { id: 'meso-dichlorobutane', shortVi: 'Meso (2R,3S)', shortEn: 'Meso (2R,3S)', tag: 'Meso' },
+  { id: 'chiral-dichlorobutane', shortVi: '(2R,3R) Cl₂', shortEn: '(2R,3R) Cl₂', tag: 'C2' },
+  { id: 'allene-axial', shortVi: 'Allene (aR/aS)', shortEn: 'Allene (aR/aS)', tag: 'Axial' },
+  { id: 'alkene-ez', shortVi: 'Alkene (E/Z)', shortEn: 'Alkene (E/Z)', tag: 'E/Z' }
 ];

@@ -3,16 +3,18 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { Eye, Orbit, RefreshCw, RotateCcw } from 'lucide-react';
 import type { Locale } from '../i18n';
-import type { ComplexId, CrystalFieldUrlState, DOrbitalId } from '../lessonState';
+import type { CftGeometryId, ComplexId, CrystalFieldUrlState, DOrbitalId } from '../lessonState';
 import {
   buildDOrbitalMeshData,
+  complexDonorPositions,
   D_ORBITAL_BY_ID,
   D_ORBITALS,
   deriveCftMetrics,
   getComplexById,
-  OCTAHEDRAL_COMPLEXES,
-  octahedralDonorPositions
+  getComplexesByGeometry,
+  SPECTROCHEMICAL_SERIES
 } from '../chemistry/crystalField';
+import { SelfCheckPanel } from './SelfCheckPanel';
 import { attachWebglContextLifecycle } from './webglLifecycle';
 
 interface CrystalFieldLabProps {
@@ -72,6 +74,60 @@ function ElectronArrows({ count }: { count: 0 | 1 | 2 }) {
   return <span className="cft-e-arrows">↑↓</span>;
 }
 
+const TD_ORBITAL_NOTE: Record<DOrbitalId, { vi: string; en: string }> = {
+  xy: {
+    vi: 'Thuộc bộ t₂ (+0.4 Δₜ): 4 thùy đường chéo nằm gần 4 phối tử tứ diện tại các đỉnh (±1,±1,±1) hơn bộ e → bị đẩy mạnh hơn.',
+    en: 't₂ set (+0.4 Δₜ): diagonal lobes point closer to the four tetrahedral ligands at (±1,±1,±1) than the e set, raising its energy.'
+  },
+  xz: {
+    vi: 'Thuộc bộ t₂ (+0.4 Δₜ): gần các phối tử tứ diện hơn so với orbital dọc trục e.',
+    en: 't₂ set (+0.4 Δₜ): experiences stronger repulsion from the four tetrahedral ligands than the axial e orbitals.'
+  },
+  yz: {
+    vi: 'Thuộc bộ t₂ (+0.4 Δₜ): cùng mức suy biến bậc 3 với d_xy và d_xz trong trường tứ diện T_d.',
+    en: 't₂ set (+0.4 Δₜ): triply degenerate with d_xy and d_xz in a tetrahedral T_d field.'
+  },
+  x2y2: {
+    vi: 'Thuộc bộ e (−0.6 Δₜ): 4 thùy nằm dọc trục ±x, ±y (tránh xa 4 đỉnh tứ diện) → mức năng lượng thấp hơn t₂.',
+    en: 'e set (−0.6 Δₜ): axial lobes along ±x, ±y point away from the four tetrahedral vertices, lowering its energy below t₂.'
+  },
+  z2: {
+    vi: 'Thuộc bộ e (−0.6 Δₜ): hướng dọc trục ±z tránh xa 4 đỉnh tứ diện → cùng mức năng lượng thấp với d_{x²-y²}.',
+    en: 'e set (−0.6 Δₜ): ±z polar lobes avoid the four tetrahedral vertices, sitting degenerate with d_{x²-y²} at −0.6 Δₜ.'
+  }
+};
+
+const SQ_PLANAR_ORBITAL_NOTE: Record<DOrbitalId, { vi: string; en: string }> = {
+  x2y2: {
+    vi: 'Mức cao nhất trong mặt phẳng xy: 4 thùy chĩa thẳng vào 4 phối tử vuông phẳng dọc ±x, ±y (bỏ trống ở phức d⁸ nghịch từ).',
+    en: 'Highest level in square-planar coordination: four lobes point directly at the four ±x, ±y ligands (empty in diamagnetic d⁸).'
+  },
+  xy: {
+    vi: 'Nằm trong mặt phẳng xy giữa 4 phối tử vuông phẳng → năng lượng cao thứ hai (dưới d_{x²-y²}).',
+    en: 'Lies in the xy ligand plane between the four donors, placing it second highest below d_{x²-y²}.'
+  },
+  z2: {
+    vi: 'Không còn phối tử trên trục ±z nên d_{z²} hạ năng lượng mạnh (chỉ còn tương tác nhẹ ở vành xích đạo xy).',
+    en: 'With no axial ligands on ±z, d_{z²} drops sharply in energy (retaining only mild equatorial-belt repulsion).'
+  },
+  xz: {
+    vi: 'Nằm ngoài mặt phẳng phối tử xy và không có phối tử trục ±z → thuộc nhóm năng lượng thấp nhất.',
+    en: 'Lies out of the xy ligand plane with no ±z donors, placing it in the lowest-energy pair.'
+  },
+  yz: {
+    vi: 'Nằm ngoài mặt phẳng phối tử xy và không có phối tử trục ±z → thuộc nhóm năng lượng thấp nhất cùng d_xz.',
+    en: 'Lies out of the xy ligand plane with no ±z donors, degenerate with d_xz at the bottom of the diagram.'
+  }
+};
+
+const D4H_JT_LABELS: Record<DOrbitalId, { vi: string; en: string }> = {
+  x2y2: { vi: 'b₁g (D₄h, cao nhất, 1 e⁻ độc thân)', en: 'b₁g (D₄h, highest, 1 unpaired e⁻)' },
+  z2: { vi: 'a₁g (D₄h, hạ năng lượng trục ±z, 2 e⁻)', en: 'a₁g (D₄h, ±z stabilized, 2 e⁻)' },
+  xy: { vi: 'b₂g (D₄h, 2 e⁻)', en: 'b₂g (D₄h, 2 e⁻)' },
+  xz: { vi: 'e_g (D₄h, 2 e⁻)', en: 'e_g (D₄h, 2 e⁻)' },
+  yz: { vi: 'e_g (D₄h, 2 e⁻)', en: 'e_g (D₄h, 2 e⁻)' }
+};
+
 export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
   locale,
   presentMode,
@@ -93,17 +149,23 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
   const [contextLost, setContextLost] = useState<boolean>(false);
 
   const complex = useMemo(() => getComplexById(complexId), [complexId]);
-  const metrics = useMemo(() => deriveCftMetrics(complex.occupancy), [complex]);
+  const geometry: CftGeometryId = complex.geometry;
+  const visibleComplexes = useMemo(() => getComplexesByGeometry(geometry), [geometry]);
+  const metrics = useMemo(
+    () => deriveCftMetrics(complex.occupancy, complex.geometry),
+    [complex]
+  );
   const selectedOrbital = D_ORBITAL_BY_ID[orbitalId];
   const activeElongation = complex.supportsJahnTeller ? elongation : 0;
 
   useEffect(() => {
     onStateChange?.({
+      geometry,
       complex: complexId,
       orbital: orbitalId,
       elongation: activeElongation
     });
-  }, [complexId, orbitalId, activeElongation, onStateChange]);
+  }, [geometry, complexId, orbitalId, activeElongation, onStateChange]);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
@@ -141,7 +203,6 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
     const tanV = Math.tan(vFov / 2);
     const tanH = tanV * aspect;
 
-    // Account for CN distal N or H2O H + axial Jahn-Teller elongation up to +30%
     const maxRadius = 2.55 * (1 + activeElongation) + (complex.ligandKind === 'CN' ? 1.25 : 0.95);
     const dist = Math.max(8.4, (maxRadius / tanV) * 1.18, (maxRadius / tanH) * 1.12);
     const dir = new THREE.Vector3(5.4, 3.8, 6.2).normalize();
@@ -150,7 +211,6 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
     ctrl.update();
   };
 
-  // Initialize Three.js WebGL scene once
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
@@ -223,7 +283,6 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
     floorGrid.position.y = -3.445;
     scene.add(floorGrid);
 
-    // Canonical chemistry (x, y, z) mapped right-handedly onto Three.js so +z stands vertically up
     const complexRoot = new THREE.Group();
     complexRoot.rotation.x = -Math.PI / 2;
     scene.add(complexRoot);
@@ -253,7 +312,6 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
     ligandGroupRef.current = ligandGroup;
     axesGroupRef.current = axesGroup;
 
-    // Build crisp Cartesian x, y, z guide axes inside chemistry frame
     const axisLen = 3.55;
     const axisDefs: Array<{ from: [number, number, number]; to: [number, number, number]; color: number }> = [
       { from: [-axisLen, 0, 0], to: [axisLen, 0, 0], color: 0x9ca3af },
@@ -275,7 +333,6 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
       axisDisposables.push({ geo: g, mat: m });
     });
 
-    // Precompute all 5 real l = 2 angular wavefunction geometries once
     const cache = orbitalGeoCacheRef.current;
     D_ORBITALS.forEach((orb) => {
       const data = buildDOrbitalMeshData(orb.id, 1.95, 56, 112);
@@ -343,7 +400,6 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
     };
   }, []);
 
-  // Update active 3D d-orbital mesh
   useEffect(() => {
     const group = orbitalGroupRef.current;
     const geos = orbitalGeoCacheRef.current.get(orbitalId);
@@ -396,7 +452,6 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
     );
   }, [orbitalId]);
 
-  // Update metal color + 6 octahedral ligands (H2O via O, CN- via C, F- via F) + axial elongation
   useEffect(() => {
     const group = ligandGroupRef.current;
     const shared = sharedGeoRef.current;
@@ -415,17 +470,26 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
     if (!showLigands) return;
 
     const eqDist = 2.55;
-    const donors = octahedralDonorPositions(eqDist, activeElongation);
+    const donors = complexDonorPositions(complex.geometry, eqDist, activeElongation);
 
     const donorColor =
       complex.donorElement === 'O'
         ? 0xd63230
         : complex.donorElement === 'C'
           ? 0x2c2d31
-          : 0x16a34a;
+          : complex.donorElement === 'Cl'
+            ? 0x15803d
+            : complex.donorElement === 'N'
+              ? 0x2563eb
+              : 0x16a34a;
 
     const donorMat = new THREE.MeshPhysicalMaterial({
       color: donorColor,
+      roughness: 0.25,
+      clearcoat: 0.45
+    });
+    const clCisMat = new THREE.MeshPhysicalMaterial({
+      color: 0x15803d,
       roughness: 0.25,
       clearcoat: 0.45
     });
@@ -446,28 +510,26 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
       color: 0x4b5563,
       roughness: 0.38
     });
-    ligandDisposablesRef.current.push(donorMat, auxMat, eqBondMat, axBondMat, ligBondMat);
+    ligandDisposablesRef.current.push(donorMat, clCisMat, auxMat, eqBondMat, axBondMat, ligBondMat);
 
     const origin = new THREE.Vector3(0, 0, 0);
 
     donors.forEach((d) => {
       const p = new THREE.Vector3(...d.pos);
       const dir = p.clone().normalize();
+      const isCisCl = complex.ligandKind === 'NH3-Cl' && d.slotIndex >= 2;
 
-      // Metal-ligand coordination bond
       const coordCyl = new THREE.Mesh(shared.cyl, d.isAxial ? axBondMat : eqBondMat);
       setCylinderBetween(coordCyl, origin, p, d.isAxial && activeElongation > 0.02 ? 0.045 : 0.06);
       group.add(coordCyl);
 
-      // Donor atom sphere
-      const donorMesh = new THREE.Mesh(shared.sphere, donorMat);
+      const donorMesh = new THREE.Mesh(shared.sphere, isCisCl ? clCisMat : donorMat);
       donorMesh.position.copy(p);
-      donorMesh.scale.setScalar(0.28);
+      donorMesh.scale.setScalar(complex.ligandKind === 'Cl' || isCisCl ? 0.34 : 0.28);
       donorMesh.castShadow = true;
       group.add(donorMesh);
 
       if (complex.ligandKind === 'CN') {
-        // Linear C≡N pointing radially outward (C bound to M, N distal)
         const nPos = p.clone().addScaledVector(dir, 1.02);
         const nMesh = new THREE.Mesh(shared.sphere, auxMat);
         nMesh.position.copy(nPos);
@@ -475,24 +537,26 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
         const cnBond = new THREE.Mesh(shared.cyl, ligBondMat);
         setCylinderBetween(cnBond, p, nPos, 0.065);
         group.add(nMesh, cnBond);
-      } else if (complex.ligandKind === 'H2O') {
-        // Two outward H atoms bonded to O at 104.5°
+      } else if (complex.ligandKind === 'H2O' || (complex.ligandKind === 'NH3-Cl' && !isCisCl)) {
         const perp = new THREE.Vector3(0, 0, 1);
         if (Math.abs(dir.dot(perp)) > 0.9) perp.set(1, 0, 0);
         perp.crossVectors(dir, perp).normalize();
-        const h1 = p.clone().addScaledVector(dir, 0.56).addScaledVector(perp, 0.68);
-        const h2 = p.clone().addScaledVector(dir, 0.56).addScaledVector(perp, -0.68);
-        const m1 = new THREE.Mesh(shared.sphere, auxMat);
-        m1.position.copy(h1);
-        m1.scale.setScalar(0.16);
-        const m2 = new THREE.Mesh(shared.sphere, auxMat);
-        m2.position.copy(h2);
-        m2.scale.setScalar(0.16);
-        const b1 = new THREE.Mesh(shared.cyl, ligBondMat);
-        setCylinderBetween(b1, p, h1, 0.04);
-        const b2 = new THREE.Mesh(shared.cyl, ligBondMat);
-        setCylinderBetween(b2, p, h2, 0.04);
-        group.add(m1, m2, b1, b2);
+        const perp2 = new THREE.Vector3().crossVectors(dir, perp).normalize();
+        const countH = complex.ligandKind === 'NH3-Cl' ? 3 : 2;
+        for (let k = 0; k < countH; k++) {
+          const ang = countH === 2 ? k * Math.PI : (k * 2 * Math.PI) / 3;
+          const hPos = p
+            .clone()
+            .addScaledVector(dir, 0.56)
+            .addScaledVector(perp, Math.cos(ang) * 0.68)
+            .addScaledVector(perp2, Math.sin(ang) * 0.68);
+          const hm = new THREE.Mesh(shared.sphere, auxMat);
+          hm.position.copy(hPos);
+          hm.scale.setScalar(0.16);
+          const hb = new THREE.Mesh(shared.cyl, ligBondMat);
+          setCylinderBetween(hb, p, hPos, 0.04);
+          group.add(hm, hb);
+        }
       }
     });
   }, [complex, activeElongation, showLigands]);
@@ -506,19 +570,29 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
   }, [complex.id, activeElongation, resetSignal]);
 
   const showJtSplit = complex.supportsJahnTeller && activeElongation > 0;
-  const d4hSetLabel: Record<DOrbitalId, { vi: string; en: string }> = {
-    x2y2: { vi: 'b₁g (D₄h, cao nhất, 1 e⁻ độc thân)', en: 'b₁g (D₄h, highest, 1 unpaired e⁻)' },
-    z2: { vi: 'a₁g (D₄h, hạ năng lượng trục ±z, 2 e⁻)', en: 'a₁g (D₄h, ±z stabilized, 2 e⁻)' },
-    xy: { vi: 'b₂g (D₄h, 2 e⁻)', en: 'b₂g (D₄h, 2 e⁻)' },
-    xz: { vi: 'e_g (D₄h, 2 e⁻)', en: 'e_g (D₄h, 2 e⁻)' },
-    yz: { vi: 'e_g (D₄h, 2 e⁻)', en: 'e_g (D₄h, 2 e⁻)' }
-  };
+
+  const stageOrbitalPillText =
+    geometry === 'td'
+      ? locale === 'vi'
+        ? `Bề mặt biên độ góc ${selectedOrbital.symbol} (trường T_d: ${selectedOrbital.set === 'eg' ? 'e, −0.6 Δₜ' : 't₂, +0.4 Δₜ'})`
+        : `${selectedOrbital.symbol} angular wavefunction surface (T_d: ${selectedOrbital.set === 'eg' ? 'e, −0.6 Δₜ' : 't₂, +0.4 Δₜ'})`
+      : geometry === 'd4h'
+        ? locale === 'vi'
+          ? `Bề mặt biên độ góc ${selectedOrbital.symbol} (vuông phẳng, 4 phối tử trong mặt phẳng xy)`
+          : `${selectedOrbital.symbol} angular wavefunction surface (square planar, 4 xy ligands)`
+        : showJtSplit
+          ? locale === 'vi'
+            ? `Bề mặt biên độ góc ${selectedOrbital.symbol} (${D4H_JT_LABELS[orbitalId].vi})`
+            : `${selectedOrbital.symbol} angular wavefunction surface (${D4H_JT_LABELS[orbitalId].en})`
+          : locale === 'vi'
+            ? `Đang hiển thị bề mặt biên độ góc ${selectedOrbital.symbol} (${selectedOrbital.set === 'eg' ? 'e_g' : 't₂g'})`
+            : `Showing ${selectedOrbital.symbol} angular wavefunction surface (${selectedOrbital.set === 'eg' ? 'e_g' : 't₂g'})`;
 
   return (
     <main className={`studio-layout ${presentMode ? 'is-presenting' : ''}`}>
       <section
         className="studio-stage"
-        aria-label={locale === 'vi' ? 'Phòng thí nghiệm trường tinh thể & Spin 3D' : 'Octahedral CFT & Spin 3D Lab'}
+        aria-label={locale === 'vi' ? 'Phòng thí nghiệm trường tinh thể & Spin 3D' : 'Crystal Field & Spin 3D Lab'}
       >
         <div className="viewport-canvas-region">
           <div ref={containerRef} className="three-canvas-host" />
@@ -538,15 +612,7 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
             </div>
 
             <div className="stage-cue-row" role="status" aria-live="polite">
-              <span className="stage-cue-pill">
-                {showJtSplit
-                  ? locale === 'vi'
-                    ? `Bề mặt biên độ góc ${selectedOrbital.symbol} (${d4hSetLabel[orbitalId].vi})`
-                    : `${selectedOrbital.symbol} angular wavefunction surface (${d4hSetLabel[orbitalId].en})`
-                  : locale === 'vi'
-                    ? `Đang hiển thị bề mặt biên độ góc ${selectedOrbital.symbol} (${selectedOrbital.set === 'eg' ? 'e_g' : 't₂g'})`
-                    : `Showing ${selectedOrbital.symbol} angular wavefunction surface (${selectedOrbital.set === 'eg' ? 'e_g' : 't₂g'})`}
-              </span>
+              <span className="stage-cue-pill">{stageOrbitalPillText}</span>
             </div>
           </div>
 
@@ -558,7 +624,15 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
               onClick={() => setShowLigands((v) => !v)}
             >
               <Orbit size={14} aria-hidden="true" />
-              <span>{locale === 'vi' ? '6 phối tử' : '6 Ligands'}</span>
+              <span>
+                {geometry === 'oh'
+                  ? locale === 'vi'
+                    ? '6 phối tử'
+                    : '6 Ligands'
+                  : locale === 'vi'
+                    ? '4 phối tử'
+                    : '4 Ligands'}
+              </span>
             </button>
             <button
               type="button"
@@ -637,17 +711,55 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
         <aside className="monograph-rail monograph-rail--lean">
           <div className="monograph-header">
             <h1 className="monograph-title">
-              {locale === 'vi' ? 'Trường tinh thể bát diện & Spin' : 'Octahedral CFT & Spin'}
+              {locale === 'vi' ? 'Trường tinh thể & Spin (O_h, T_d, Vuông phẳng)' : 'Crystal Field & Spin (O_h, T_d, Square Planar)'}
             </h1>
             <p className="body-copy-sm">{complex.fieldStrength[locale]}</p>
+            {complex.sourcedColor && (
+              <div className="cft-color-note">
+                <span
+                  className="cft-color-swatch"
+                  style={{ backgroundColor: complex.sourcedColor.hex }}
+                  aria-hidden="true"
+                />
+                <span>
+                  {locale === 'vi' ? 'Màu thực nghiệm tham khảo: ' : 'Observed color: '}
+                  {complex.sourcedColor[locale]}
+                </span>
+              </div>
+            )}
           </div>
 
           <section className="monograph-section">
             <h2 className="section-heading">
-              {locale === 'vi' ? 'Hệ phức chất bát diện đối chứng' : 'Curated Octahedral Complexes'}
+              {locale === 'vi' ? 'Hình học trường phối tử' : 'Coordination Geometry'}
             </h2>
-            <div className="preset-grid">
-              {OCTAHEDRAL_COMPLEXES.map((item) => (
+            <div className="composer-chips" role="group" aria-label="Geometry">
+              {(
+                [
+                  ['oh', locale === 'vi' ? 'Bát diện (O_h)' : 'Octahedral (O_h)', 'fe-h2o-2'],
+                  ['td', locale === 'vi' ? 'Tứ diện (T_d)' : 'Tetrahedral (T_d)', 'co-cl-4'],
+                  ['d4h', locale === 'vi' ? 'Vuông phẳng (D₄h)' : 'Square Planar (D₄h)', 'ni-cn-4']
+                ] as Array<[CftGeometryId, string, ComplexId]>
+              ).map(([geoId, lbl, defaultComplex]) => (
+                <button
+                  key={geoId}
+                  type="button"
+                  className={`mini-chip ${geometry === geoId ? 'is-active' : ''}`}
+                  aria-pressed={geometry === geoId}
+                  onClick={() => {
+                    if (geometry !== geoId) {
+                      setComplexId(defaultComplex);
+                      setElongation(0);
+                    }
+                  }}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+
+            <div className="preset-grid" style={{ marginTop: '8px' }}>
+              {visibleComplexes.map((item) => (
                 <button
                   key={item.id}
                   type="button"
@@ -667,6 +779,42 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
                 </button>
               ))}
             </div>
+
+            {geometry === 'oh' && (complex.metal === 'Fe²⁺' || complex.metal === 'Fe³⁺') && (
+              <div className="spectro-box">
+                <span className="stat-label">
+                  {locale === 'vi'
+                    ? 'Dãy phổ hoá học (yếu → mạnh, bấm để đổi HS ↔ LS):'
+                    : 'Spectrochemical series (weak → strong, click to toggle HS ↔ LS):'}
+                </span>
+                <div className="composer-chips" role="group" aria-label="Spectrochemical series">
+                  {SPECTROCHEMICAL_SERIES.map((entry) => {
+                    const isActive =
+                      (complex.ligandKind === 'F' && entry.id === 'F') ||
+                      (complex.ligandKind === 'H2O' && entry.id === 'H2O') ||
+                      (complex.ligandKind === 'CN' && entry.id === 'CN');
+                    return (
+                      <button
+                        key={entry.id}
+                        type="button"
+                        className={`mini-chip ${isActive ? 'is-active' : ''}`}
+                        title={entry.note[locale]}
+                        onClick={() => {
+                          if (complex.metal === 'Fe²⁺') {
+                            setComplexId(entry.fe2Spin === 'LS' ? 'fe-cn-4' : 'fe-h2o-2');
+                          } else {
+                            setComplexId(entry.fe3Spin === 'LS' ? 'fe-cn-3' : 'fe-f-3');
+                          }
+                          setElongation(0);
+                        }}
+                      >
+                        {entry.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {complex.supportsJahnTeller && (
               <div className="jt-slider-box">
@@ -694,36 +842,145 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
 
           <section className="monograph-section">
             <h2 className="section-heading">
-              {showJtSplit
+              {geometry === 'td'
                 ? locale === 'vi'
-                  ? 'Sơ đồ tách mức D₄h (Jahn–Teller minh hoạ)'
-                  : 'Tetragonal D₄h Splitting (Jahn–Teller Schematic)'
-                : locale === 'vi'
-                  ? 'Sơ đồ tách mức t₂g / e_g (bấm để xem orbital 3D)'
-                  : 't₂g / e_g Splitting Diagram (click to inspect 3D orbital)'}
+                  ? 'Sơ đồ tách mức tứ diện T_d (e < t₂, Δₜ ≈ 4/9 Δₒ)'
+                  : 'Tetrahedral T_d Splitting (e < t₂, Δₜ ≈ 4/9 Δₒ)'
+                : geometry === 'd4h'
+                  ? complex.id === 'pt-cisplatin'
+                    ? locale === 'vi'
+                      ? 'Thứ tự mức năng lượng vuông phẳng (nhóm đối xứng C₂v)'
+                      : 'Square-Planar Level Ordering (C₂v Symmetry)'
+                    : locale === 'vi'
+                      ? 'Sơ đồ tách mức vuông phẳng D₄h (bấm để xem orbital)'
+                      : 'Square Planar D₄h Splitting (click to inspect)'
+                  : showJtSplit
+                    ? locale === 'vi'
+                      ? 'Sơ đồ tách mức D₄h (Jahn–Teller minh hoạ)'
+                      : 'Tetragonal D₄h Splitting (Jahn–Teller Schematic)'
+                    : locale === 'vi'
+                      ? 'Sơ đồ tách mức t₂g / e_g (bấm để xem orbital 3D)'
+                      : 't₂g / e_g Splitting Diagram (click to inspect 3D orbital)'}
             </h2>
 
-            {!showJtSplit ? (
+            {geometry === 'td' ? (
+              <div className="cft-diagram">
+                <div className="cft-level-row">
+                  <span className="cft-level-label mono-figure">t₂ (+0.4 Δₜ)</span>
+                  <div className="cft-box-group">
+                    {(['xy', 'xz', 'yz'] as DOrbitalId[]).map((id, i) => (
+                      <button
+                        key={id}
+                        type="button"
+                        className={`cft-orbital-slot ${orbitalId === id ? 'is-active' : ''}`}
+                        onClick={() => setOrbitalId(id)}
+                      >
+                        <ElectronArrows count={complex.occupancy[i]} />
+                        <span className="cft-slot-name">d({id})</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="cft-barycenter">
+                  <span>{locale === 'vi' ? 'Trọng tâm năng lượng (0)' : 'Barycenter (0)'}</span>
+                </div>
+                <div className="cft-level-row">
+                  <span className="cft-level-label mono-figure">e (−0.6 Δₜ)</span>
+                  <div className="cft-box-group">
+                    {(['x2y2', 'z2'] as DOrbitalId[]).map((id, i) => (
+                      <button
+                        key={id}
+                        type="button"
+                        className={`cft-orbital-slot ${orbitalId === id ? 'is-active' : ''}`}
+                        onClick={() => setOrbitalId(id)}
+                      >
+                        <ElectronArrows count={complex.occupancy[i + 3]} />
+                        <span className="cft-slot-name">
+                          {id === 'x2y2' ? 'd(x²−y²)' : 'd(z²)'}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            ) : geometry === 'd4h' ? (
+              <div className="cft-diagram">
+                <div className="cft-level-row">
+                  <span className="cft-level-label">
+                    {locale === 'vi' ? 'cao nhất (trống)' : 'highest (empty)'}
+                  </span>
+                  <div className="cft-box-group">
+                    <button
+                      type="button"
+                      className={`cft-orbital-slot ${orbitalId === 'x2y2' ? 'is-active' : ''}`}
+                      onClick={() => setOrbitalId('x2y2')}
+                    >
+                      <ElectronArrows count={complex.occupancy[3]} />
+                      <span className="cft-slot-name">d(x²−y²)</span>
+                    </button>
+                  </div>
+                </div>
+                <div className="cft-level-row">
+                  <span className="cft-level-label">d(xy)</span>
+                  <div className="cft-box-group">
+                    <button
+                      type="button"
+                      className={`cft-orbital-slot ${orbitalId === 'xy' ? 'is-active' : ''}`}
+                      onClick={() => setOrbitalId('xy')}
+                    >
+                      <ElectronArrows count={complex.occupancy[0]} />
+                      <span className="cft-slot-name">d(xy)</span>
+                    </button>
+                  </div>
+                </div>
+                <div className="cft-level-row">
+                  <span className="cft-level-label">d(z²)</span>
+                  <div className="cft-box-group">
+                    <button
+                      type="button"
+                      className={`cft-orbital-slot ${orbitalId === 'z2' ? 'is-active' : ''}`}
+                      onClick={() => setOrbitalId('z2')}
+                    >
+                      <ElectronArrows count={complex.occupancy[4]} />
+                      <span className="cft-slot-name">d(z²)</span>
+                    </button>
+                  </div>
+                </div>
+                <div className="cft-level-row">
+                  <span className="cft-level-label">d(xz), d(yz)</span>
+                  <div className="cft-box-group">
+                    {(['xz', 'yz'] as DOrbitalId[]).map((id, i) => (
+                      <button
+                        key={id}
+                        type="button"
+                        className={`cft-orbital-slot ${orbitalId === id ? 'is-active' : ''}`}
+                        onClick={() => setOrbitalId(id)}
+                      >
+                        <ElectronArrows count={complex.occupancy[i + 1]} />
+                        <span className="cft-slot-name">d({id})</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            ) : !showJtSplit ? (
               <div className="cft-diagram">
                 <div className="cft-level-row">
                   <span className="cft-level-label mono-figure">e_g (+0.6 Δₒ)</span>
                   <div className="cft-box-group">
-                    {(['x2y2', 'z2'] as DOrbitalId[]).map((id, i) => {
-                      const occ = complex.occupancy[i + 3];
-                      return (
-                        <button
-                          key={id}
-                          type="button"
-                          className={`cft-orbital-slot ${orbitalId === id ? 'is-active' : ''}`}
-                          onClick={() => setOrbitalId(id)}
-                        >
-                          <ElectronArrows count={occ} />
-                          <span className="cft-slot-name">
-                            {id === 'x2y2' ? 'd(x²−y²)' : 'd(z²)'}
-                          </span>
-                        </button>
-                      );
-                    })}
+                    {(['x2y2', 'z2'] as DOrbitalId[]).map((id, i) => (
+                      <button
+                        key={id}
+                        type="button"
+                        className={`cft-orbital-slot ${orbitalId === id ? 'is-active' : ''}`}
+                        onClick={() => setOrbitalId(id)}
+                      >
+                        <ElectronArrows count={complex.occupancy[i + 3]} />
+                        <span className="cft-slot-name">
+                          {id === 'x2y2' ? 'd(x²−y²)' : 'd(z²)'}
+                        </span>
+                      </button>
+                    ))}
                   </div>
                 </div>
 
@@ -734,20 +991,17 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
                 <div className="cft-level-row">
                   <span className="cft-level-label mono-figure">t₂g (−0.4 Δₒ)</span>
                   <div className="cft-box-group">
-                    {(['xy', 'xz', 'yz'] as DOrbitalId[]).map((id, i) => {
-                      const occ = complex.occupancy[i];
-                      return (
-                        <button
-                          key={id}
-                          type="button"
-                          className={`cft-orbital-slot ${orbitalId === id ? 'is-active' : ''}`}
-                          onClick={() => setOrbitalId(id)}
-                        >
-                          <ElectronArrows count={occ} />
-                          <span className="cft-slot-name">d({id})</span>
-                        </button>
-                      );
-                    })}
+                    {(['xy', 'xz', 'yz'] as DOrbitalId[]).map((id, i) => (
+                      <button
+                        key={id}
+                        type="button"
+                        className={`cft-orbital-slot ${orbitalId === id ? 'is-active' : ''}`}
+                        onClick={() => setOrbitalId(id)}
+                      >
+                        <ElectronArrows count={complex.occupancy[i]} />
+                        <span className="cft-slot-name">d({id})</span>
+                      </button>
+                    ))}
                   </div>
                 </div>
               </div>
@@ -826,7 +1080,11 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
                   {locale === 'vi' ? 'Cấu hình d' : 'Configuration'}
                 </span>
                 <span className="stat-value mono-figure">
-                  t₂g^{metrics.t2gCount} e_g^{metrics.egCount}
+                  {geometry === 'td'
+                    ? `e^${metrics.egCount} t₂^${metrics.t2gCount}`
+                    : geometry === 'd4h'
+                      ? `d^${metrics.totalD} (${complex.id === 'pt-cisplatin' ? 'C₂v' : 'D₄h'})`
+                      : `t₂g^${metrics.t2gCount} e_g^${metrics.egCount}`}
                 </span>
               </div>
               <div className="stat-box">
@@ -840,9 +1098,13 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
                       : 'CFSE (excl. P)'}
                 </span>
                 <span className="stat-value mono-figure">
-                  {metrics.cfseDeltaO === 0
-                    ? '0.0 Δₒ'
-                    : `${metrics.cfseDeltaO.toFixed(1)} Δₒ`}
+                  {metrics.cfseUnit === null
+                    ? locale === 'vi'
+                      ? 'Định tính'
+                      : 'Qualitative'
+                    : metrics.cfseDeltaO === 0
+                      ? `0.0 ${metrics.cfseUnit}`
+                      : `${metrics.cfseDeltaO.toFixed(1)} ${metrics.cfseUnit}`}
                 </span>
               </div>
               <div className="stat-box">
@@ -869,11 +1131,15 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
               {locale === 'vi' ? 'Giải thích orbital & từ tính' : 'Orbital & Magnetic Explanation'}
             </h2>
             <p className="body-copy-sm">
-              {showJtSplit
-                ? locale === 'vi'
-                  ? `Trong trường tứ phương D₄h kéo dài trục ±z, ${selectedOrbital.symbol} thuộc mức ${d4hSetLabel[orbitalId].vi}. (Bát diện đều gốc: ${selectedOrbital.orientationNote.vi})`
-                  : `Under tetragonal D₄h axial elongation along ±z, ${selectedOrbital.symbol} belongs to ${d4hSetLabel[orbitalId].en}. (Undistorted Oh parent: ${selectedOrbital.orientationNote.en})`
-                : selectedOrbital.orientationNote[locale]}
+              {geometry === 'td'
+                ? TD_ORBITAL_NOTE[orbitalId][locale]
+                : geometry === 'd4h'
+                  ? SQ_PLANAR_ORBITAL_NOTE[orbitalId][locale]
+                  : showJtSplit
+                    ? locale === 'vi'
+                      ? `Trong trường tứ phương D₄h kéo dài trục ±z, ${selectedOrbital.symbol} thuộc mức ${D4H_JT_LABELS[orbitalId].vi}. (Bát diện đều gốc: ${selectedOrbital.orientationNote.vi})`
+                      : `Under tetragonal D₄h axial elongation along ±z, ${selectedOrbital.symbol} belongs to ${D4H_JT_LABELS[orbitalId].en}. (Undistorted Oh parent: ${selectedOrbital.orientationNote.en})`
+                    : selectedOrbital.orientationNote[locale]}
             </p>
             <p className="body-copy-sm" style={{ marginTop: '8px' }}>
               {complex.summary[locale]}
@@ -882,6 +1148,8 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
               {complex.olympiadNote[locale]}
             </p>
           </section>
+
+          <SelfCheckPanel topic="field" locale={locale} />
         </aside>
       )}
     </main>

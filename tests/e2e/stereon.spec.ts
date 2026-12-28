@@ -92,7 +92,7 @@ test.describe('Stereon 3D v1.0 Production E2E Suite', () => {
     await page.goto('/?mode=reactions&rxn=e2-antiperiplanar&lang=en&view=present');
     await expect(page.locator('.stage-cue-pill')).toContainText('180.0°');
     await page.getByRole('button', { name: 'Exit Classroom' }).click();
-    await page.locator('.details-summary').click();
+    await page.locator('.details-summary').first().click();
     const railText = (await page.locator('.monograph-rail').textContent()) ?? '';
     expect(/[ăâđêôơưàáạảãèéẹẻẽìíịỉĩòóọỏõùúụủũỳýỵỷỹ]/i.test(railText)).toBe(false);
 
@@ -349,7 +349,7 @@ test.describe('Stereon 3D v1.0 Production E2E Suite', () => {
     await expect(page.getByRole('button', { name: 'Soi CIP (1→2→3)' })).toBeDisabled();
 
     // Switch to Meso 2,3-dichlorobutane: both anti and eclipsed superimpose at 0.000 Å
-    await page.getByRole('button', { name: 'Meso 2,3-Cl₂' }).click();
+    await page.getByRole('button', { name: 'Meso (2R,3S)' }).click();
     await expect(page.locator('.monograph-rail')).toContainText('0.000 Å');
     await page.getByRole('button', { name: 'Che khuất (gương σ)' }).click();
     await expect(page).toHaveURL(/pose=eclipsed/);
@@ -446,6 +446,71 @@ test.describe('Stereon 3D v1.0 Production E2E Suite', () => {
       expect(overflow.scrollW).toBeLessThanOrEqual(overflow.innerW);
     }
 
+    expect(errors).toEqual([]);
+  });
+
+  test('v2.0 Complete Ideas: arbitrary chirality handoff, allene/E-Z, CFT Td/D4h, multi-center C6H6, HCP+Miller, Prelog+Custom pathway, and Self-Check', async ({
+    page
+  }) => {
+    const errors = trackRuntimeErrors(page);
+
+    // 1. Molecule Explorer -> Inspect Chirality handoff on bundled Ethanol
+    await page.goto('/?mode=explore&lang=vi');
+    await page.getByRole('button', { name: 'Soi gương 3D' }).click();
+    await expect(page.locator('.float-equation')).toContainText('Ethanol');
+    await expect(page.locator('.monograph-rail')).toContainText('0.000 Å');
+
+    // Return to curated: check Allene (aR/aS) chiral & Alkene (E/Z) achiral + answer Self-Check
+    await page.getByRole('button', { name: 'Allene (aR/aS)' }).click();
+    await expect(page.locator('.monograph-rail')).toContainText('Không chồng khít');
+    await page.getByRole('button', { name: 'Alkene (E/Z)' }).click();
+    await expect(page.locator('.monograph-rail')).toContainText('0.000 Å');
+
+    await page.locator('.self-check-disclosure summary').click();
+    await page.locator('.self-check-opt').first().click();
+    await expect(page.locator('.self-check-rationale').first()).toContainText('Chính xác');
+
+    // 2. CFT Tetrahedral (Td) [CoCl4]2- & Square Planar (D4h) [Ni(CN)4]2-
+    await page.goto('/?mode=vsepr&lesson=field&lang=en');
+    await page.getByRole('button', { name: 'Tetrahedral (T_d)' }).click();
+    await expect(page.locator('.float-equation')).toContainText('[CoCl₄]²⁻');
+    await expect(page.locator('.monograph-rail')).toContainText('-1.2 Δₜ');
+    await expect(page.locator('.monograph-rail')).toContainText('3.87 BM');
+
+    await page.getByRole('button', { name: 'Square Planar (D₄h)' }).click();
+    await expect(page.locator('.float-equation')).toContainText('[Ni(CN)₄]²⁻');
+    await expect(page.locator('.monograph-rail')).toContainText('0.00 BM');
+
+    // 3. Multi-center hybridization: Benzene (C6H6)
+    await page.goto('/?mode=vsepr&mc=benzene&lang=en');
+    await expect(page.locator('.stage-category')).toHaveText('C₆H₆');
+    await expect(page.locator('.monograph-rail')).toContainText('delocalized 6-electron aromatic');
+
+    // 4. Crystals: Mg (HCP) + Miller plane (111) on FCC
+    await page.goto('/?mode=crystals&crystal=hcp&lang=en');
+    await expect(page.locator('.monograph-rail')).toContainText('P6₃/mmc');
+    await expect(page.locator('.monograph-rail')).toContainText('74.05%');
+    await page.goto('/?mode=crystals&crystal=fcc&miller=111&lang=en');
+    await expect(page.getByRole('button', { name: '(111)' })).toHaveAttribute('aria-pressed', 'true');
+
+    // 5. Pathway: Prelog-Seiwerth (2016) + Custom Scheme Builder (offline bundled cyclohexane -> benzene -> aspirin)
+    await page.goto('/?mode=reactions&lesson=pathway&route=prelog&lang=en');
+    await expect(page.locator('.float-equation')).toContainText('C₁₂H₁₆O₄');
+    await page.getByRole('button', { name: 'Next' }).click();
+    await expect(page.locator('.float-equation')).toContainText('C₁₀H₁₄Br₂');
+    await page.getByRole('button', { name: 'Next' }).click();
+    await expect(page.locator('.float-equation')).toContainText('C₁₀H₁₆');
+
+    await page.getByRole('button', { name: 'Custom Scheme' }).click();
+    await expect(page.locator('.pathway-node-btn')).toHaveCount(3);
+    await page.getByRole('button', { name: 'Next' }).click();
+    await expect(page.locator('.float-equation')).toContainText('Benzene');
+    await expect(page.locator('.monograph-rail')).toContainText('−6 H');
+    await page.getByRole('button', { name: 'Next' }).click();
+    await expect(page.locator('.float-equation')).toContainText('Adamantane');
+
+    // Still strictly 4 top-level studio tabs!
+    await expect(page.locator('.studio-switcher .index-link')).toHaveCount(4);
     expect(errors).toEqual([]);
   });
 });

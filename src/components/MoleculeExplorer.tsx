@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { Layers, Loader2, RefreshCw, RotateCcw, Search, Tag, Upload, X } from 'lucide-react';
+import { FlipHorizontal2, Layers, Loader2, RefreshCw, RotateCcw, Search, Tag, Upload, X } from 'lucide-react';
 import { Locale } from '../i18n';
 import {
   BUILTIN_ETHANOL,
@@ -30,6 +30,7 @@ interface MoleculeExplorerProps {
   initialBundled?: string | null;
   onShareStateChange?: (state: { cid: number | null; bundled: string | null; isLocalFile: boolean }) => void;
   onSwitchToChirality?: () => void;
+  onInspectMoleculeChirality?: (mol: ParsedMolecule) => void;
   onOpenTrajectory?: (xyzText: string, title: string) => void;
   onViewportChange?: () => void;
   overlay?: React.ReactNode;
@@ -94,6 +95,7 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
   initialBundled = null,
   onShareStateChange,
   onSwitchToChirality,
+  onInspectMoleculeChirality,
   onOpenTrajectory,
   onViewportChange,
   overlay
@@ -953,6 +955,16 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
           </div>
 
           <div className="stage-float-tr" role="toolbar">
+            {molecule.dimension === 3 && onInspectMoleculeChirality && (
+              <button
+                type="button"
+                className="hud-btn"
+                onClick={() => onInspectMoleculeChirality(molecule)}
+              >
+                <FlipHorizontal2 size={14} aria-hidden="true" />
+                <span>{locale === 'vi' ? 'Soi gương 3D' : 'Inspect Chirality'}</span>
+              </button>
+            )}
             {molecule.dimension === 3 && (
               <button
                 type="button"

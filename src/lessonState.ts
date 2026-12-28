@@ -13,27 +13,39 @@ import type { CameraPreset } from './components/MoleculeViewer3D';
 export type StudioMode = 'reactions' | 'vsepr' | 'crystals' | 'explore';
 export type LessonId = 'chirality' | 'field' | 'pathway' | null;
 
-export type CrystalId = 'nacl' | 'cscl' | 'diamond' | 'fcc' | 'bcc' | 'zns' | 'caf2';
+export type CrystalId = 'nacl' | 'cscl' | 'diamond' | 'fcc' | 'bcc' | 'zns' | 'caf2' | 'hcp';
 export type FccVoidMode = 'none' | 'oct' | 'tet' | 'both';
+export type MillerPlaneId = 'none' | '100' | '110' | '111';
 
 export type ChiralitySampleId =
   | 'tert-butylbenzene'
   | 'sec-butylbenzene'
   | 'butan-2-ol'
-  | 'meso-dichlorobutane';
+  | 'meso-dichlorobutane'
+  | 'chiral-dichlorobutane'
+  | 'allene-axial'
+  | 'alkene-ez';
 export type ChiralityConfig = 'R' | 'S';
 export type MesoPose = 'anti' | 'eclipsed';
 
+export type CftGeometryId = 'oh' | 'td' | 'd4h';
 export type ComplexId =
   | 'fe-h2o-2'
   | 'fe-cn-4'
   | 'fe-f-3'
   | 'fe-cn-3'
   | 'cr-h2o-3'
-  | 'cu-jt';
+  | 'cu-jt'
+  | 'co-cl-4'
+  | 'fe-cl-4'
+  | 'ni-cn-4'
+  | 'pt-cisplatin';
 export type DOrbitalId = 'xy' | 'xz' | 'yz' | 'x2y2' | 'z2';
 
+export type PathwayRouteId = 'schleyer' | 'prelog' | 'custom';
 export type PathwayStepId = 'A' | 'B' | 'C' | 'D';
+
+export type VseprMultiCenterId = 'single' | 'ethene' | 'ethyne' | 'benzene';
 
 export interface ChiralityUrlState {
   sample: ChiralitySampleId;
@@ -44,6 +56,7 @@ export interface ChiralityUrlState {
 }
 
 export interface CrystalFieldUrlState {
+  geometry: CftGeometryId;
   complex: ComplexId;
   orbital: DOrbitalId;
   elongation: number;
@@ -62,14 +75,22 @@ export interface LessonUrlState {
   labels: boolean;
   rulers: boolean;
   orbitals: boolean;
-  vsepr: { single: number; double: number; lone: number; hybrid: boolean };
+  vsepr: {
+    single: number;
+    double: number;
+    lone: number;
+    hybrid: boolean;
+    multiCenter: VseprMultiCenterId;
+  };
   crystal: CrystalId;
   cage: boolean;
   voids: FccVoidMode;
+  miller: MillerPlaneId;
   exploreCid: number | null;
   exploreBundled: string | null;
   chirality: ChiralityUrlState;
   field: CrystalFieldUrlState;
+  pathwayRoute: PathwayRouteId;
   pathwayStep: PathwayStepId;
 }
 
@@ -94,14 +115,18 @@ const VALID_CRYSTALS: ReadonlySet<string> = new Set([
   'fcc',
   'bcc',
   'zns',
-  'caf2'
+  'caf2',
+  'hcp'
 ]);
 
 const VALID_CHIRALITY_SAMPLES: ReadonlySet<string> = new Set([
   'tert-butylbenzene',
   'sec-butylbenzene',
   'butan-2-ol',
-  'meso-dichlorobutane'
+  'meso-dichlorobutane',
+  'chiral-dichlorobutane',
+  'allene-axial',
+  'alkene-ez'
 ]);
 
 const VALID_COMPLEXES: ReadonlySet<string> = new Set([
@@ -110,8 +135,18 @@ const VALID_COMPLEXES: ReadonlySet<string> = new Set([
   'fe-f-3',
   'fe-cn-3',
   'cr-h2o-3',
-  'cu-jt'
+  'cu-jt',
+  'co-cl-4',
+  'fe-cl-4',
+  'ni-cn-4',
+  'pt-cisplatin'
 ]);
+
+function geometryForComplex(id: ComplexId): CftGeometryId {
+  if (id === 'co-cl-4' || id === 'fe-cl-4') return 'td';
+  if (id === 'ni-cn-4' || id === 'pt-cisplatin') return 'd4h';
+  return 'oh';
+}
 
 const VALID_DORBITALS: ReadonlySet<string> = new Set(['xy', 'xz', 'yz', 'x2y2', 'z2']);
 
@@ -172,6 +207,9 @@ export function parseLessonStateFromSearch(search: string): LessonUrlState {
   }
   const sn = single + double + lone;
   const hybrid = sn <= 4 ? parseBoolParam(params, 'hybrid', false) : false;
+  const mcRaw = params.get('mc');
+  const multiCenter: VseprMultiCenterId =
+    mcRaw === 'ethene' || mcRaw === 'ethyne' || mcRaw === 'benzene' ? mcRaw : 'single';
 
   const crystalP = params.get('crystal');
   const crystal: CrystalId =
@@ -182,6 +220,11 @@ export function parseLessonStateFromSearch(search: string): LessonUrlState {
     crystal === 'fcc' && (voidsP === 'oct' || voidsP === 'tet' || voidsP === 'both')
       ? voidsP
       : 'none';
+  const millerP = params.get('miller');
+  const miller: MillerPlaneId =
+    crystal !== 'hcp' && (millerP === '100' || millerP === '110' || millerP === '111')
+      ? millerP
+      : 'none';
 
   const cidRaw = params.get('cid');
   const exploreCid =
@@ -189,16 +232,21 @@ export function parseLessonStateFromSearch(search: string): LessonUrlState {
   const molRaw = params.get('mol')?.trim() ?? '';
   const exploreBundled = molRaw.length > 0 && molRaw.length <= 40 ? molRaw : null;
 
-  // v1.1 Chirality state
+  // v1.1 / v2.0 Chirality state
   const sampleRaw = params.get('sample');
   const sample: ChiralitySampleId =
     sampleRaw && VALID_CHIRALITY_SAMPLES.has(sampleRaw)
       ? (sampleRaw as ChiralitySampleId)
       : 'sec-butylbenzene';
   const configRaw = params.get('config');
+  const supportsConfig =
+    sample === 'sec-butylbenzene' ||
+    sample === 'butan-2-ol' ||
+    sample === 'chiral-dichlorobutane' ||
+    sample === 'allene-axial' ||
+    sample === 'alkene-ez';
   const config: ChiralityConfig =
-    (sample === 'sec-butylbenzene' || sample === 'butan-2-ol') &&
-    (configRaw === 'R' || configRaw === 'S')
+    supportsConfig && (configRaw === 'R' || configRaw === 'S')
       ? configRaw
       : sample === 'butan-2-ol'
         ? 'S'
@@ -206,14 +254,28 @@ export function parseLessonStateFromSearch(search: string): LessonUrlState {
   const poseRaw = params.get('pose');
   const pose: MesoPose =
     sample === 'meso-dichlorobutane' && poseRaw === 'eclipsed' ? 'eclipsed' : 'anti';
-  const cip = sample !== 'tert-butylbenzene' && parseBoolParam(params, 'cip', false);
+  const supportsCip =
+    sample === 'sec-butylbenzene' ||
+    sample === 'butan-2-ol' ||
+    sample === 'meso-dichlorobutane' ||
+    sample === 'chiral-dichlorobutane';
+  const cip = supportsCip && parseBoolParam(params, 'cip', false);
   const center: 0 | 1 =
-    sample === 'meso-dichlorobutane' && cip && params.get('center') === '1' ? 1 : 0;
+    (sample === 'meso-dichlorobutane' || sample === 'chiral-dichlorobutane') &&
+    cip &&
+    params.get('center') === '1'
+      ? 1
+      : 0;
 
-  // v1.2 Octahedral CFT state
+  // v1.2 / v2.0 CFT state (Oh / Td / D4h)
   const complexRaw = params.get('complex');
-  const complex: ComplexId =
+  const geoRaw = params.get('geo');
+  let complex: ComplexId =
     complexRaw && VALID_COMPLEXES.has(complexRaw) ? (complexRaw as ComplexId) : 'fe-h2o-2';
+  if (!complexRaw && (geoRaw === 'td' || geoRaw === 'd4h')) {
+    complex = geoRaw === 'td' ? 'co-cl-4' : 'ni-cn-4';
+  }
+  const geometry: CftGeometryId = geometryForComplex(complex);
   const orbRaw = params.get('orb');
   const orbital: DOrbitalId =
     orbRaw && VALID_DORBITALS.has(orbRaw) ? (orbRaw as DOrbitalId) : 'z2';
@@ -226,7 +288,10 @@ export function parseLessonStateFromSearch(search: string): LessonUrlState {
         : 0.18
       : 0;
 
-  // v1.3 Pathway state
+  // v1.3 / v2.0 Pathway state
+  const routeRaw = params.get('route');
+  const pathwayRoute: PathwayRouteId =
+    routeRaw === 'prelog' || routeRaw === 'custom' ? routeRaw : 'schleyer';
   const stepRaw = params.get('step');
   const pathwayStep: PathwayStepId =
     stepRaw === 'A' || stepRaw === 'B' || stepRaw === 'C' || stepRaw === 'D' ? stepRaw : 'A';
@@ -244,14 +309,16 @@ export function parseLessonStateFromSearch(search: string): LessonUrlState {
     labels,
     rulers,
     orbitals,
-    vsepr: { single, double, lone, hybrid },
+    vsepr: { single, double, lone, hybrid, multiCenter },
     crystal,
     cage,
     voids,
+    miller,
     exploreCid,
     exploreBundled,
     chirality: { sample, config, pose, cip, center },
-    field: { complex, orbital, elongation },
+    field: { geometry, complex, orbital, elongation },
+    pathwayRoute,
     pathwayStep
   };
 }
@@ -266,7 +333,12 @@ export function serializeLessonStateToSearch(state: LessonUrlState): string {
   if (state.mode === 'reactions') {
     if (validLesson === 'pathway') {
       params.set('lesson', 'pathway');
-      params.set('step', state.pathwayStep);
+      if (state.pathwayRoute !== 'schleyer') {
+        params.set('route', state.pathwayRoute);
+      }
+      if (state.pathwayRoute !== 'custom') {
+        params.set('step', state.pathwayStep);
+      }
     } else {
       params.set('rxn', state.rxnId);
       if (state.rxnId === 'sn2-walden') {
@@ -284,18 +356,25 @@ export function serializeLessonStateToSearch(state: LessonUrlState): string {
   } else if (state.mode === 'vsepr') {
     if (validLesson === 'field') {
       params.set('lesson', 'field');
+      if (state.field.geometry !== 'oh') {
+        params.set('geo', state.field.geometry);
+      }
       params.set('complex', state.field.complex);
       params.set('orb', state.field.orbital);
       if (state.field.complex === 'cu-jt') {
         params.set('elongation', clamp(state.field.elongation, 0, 0.3).toFixed(2));
       }
     } else {
-      params.set('s', String(state.vsepr.single));
-      params.set('d', String(state.vsepr.double));
-      params.set('e', String(state.vsepr.lone));
-      const sn = state.vsepr.single + state.vsepr.double + state.vsepr.lone;
-      if (sn <= 4 && state.vsepr.hybrid) {
-        params.set('hybrid', '1');
+      if (state.vsepr.multiCenter !== 'single') {
+        params.set('mc', state.vsepr.multiCenter);
+      } else {
+        params.set('s', String(state.vsepr.single));
+        params.set('d', String(state.vsepr.double));
+        params.set('e', String(state.vsepr.lone));
+        const sn = state.vsepr.single + state.vsepr.double + state.vsepr.lone;
+        if (sn <= 4 && state.vsepr.hybrid) {
+          params.set('hybrid', '1');
+        }
       }
     }
   } else if (state.mode === 'crystals') {
@@ -306,22 +385,37 @@ export function serializeLessonStateToSearch(state: LessonUrlState): string {
     if (state.crystal === 'fcc' && state.voids !== 'none') {
       params.set('voids', state.voids);
     }
+    if (state.crystal !== 'hcp' && state.miller !== 'none') {
+      params.set('miller', state.miller);
+    }
   } else if (state.mode === 'explore') {
     if (validLesson === 'chirality') {
       params.set('lesson', 'chirality');
       params.set('sample', state.chirality.sample);
-      if (
+      const hasConfig =
         state.chirality.sample === 'sec-butylbenzene' ||
-        state.chirality.sample === 'butan-2-ol'
-      ) {
+        state.chirality.sample === 'butan-2-ol' ||
+        state.chirality.sample === 'chiral-dichlorobutane' ||
+        state.chirality.sample === 'allene-axial' ||
+        state.chirality.sample === 'alkene-ez';
+      if (hasConfig) {
         params.set('config', state.chirality.config);
       }
       if (state.chirality.sample === 'meso-dichlorobutane') {
         params.set('pose', state.chirality.pose);
       }
-      if (state.chirality.sample !== 'tert-butylbenzene' && state.chirality.cip) {
+      const hasCip =
+        state.chirality.sample === 'sec-butylbenzene' ||
+        state.chirality.sample === 'butan-2-ol' ||
+        state.chirality.sample === 'meso-dichlorobutane' ||
+        state.chirality.sample === 'chiral-dichlorobutane';
+      if (hasCip && state.chirality.cip) {
         params.set('cip', '1');
-        if (state.chirality.sample === 'meso-dichlorobutane' && state.chirality.center === 1) {
+        if (
+          (state.chirality.sample === 'meso-dichlorobutane' ||
+            state.chirality.sample === 'chiral-dichlorobutane') &&
+          state.chirality.center === 1
+        ) {
           params.set('center', '1');
         }
       }

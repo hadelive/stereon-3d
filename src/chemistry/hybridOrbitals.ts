@@ -228,3 +228,124 @@ export function describeHybridOverlay(
     }
   };
 }
+
+export interface MultiCenterAtom {
+  element: 'C' | 'H';
+  pos: Vec3;
+  hybridM?: HybridOrder;
+  piAxes?: Vec3[];
+}
+
+export interface MultiCenterModel {
+  id: 'ethene' | 'ethyne' | 'benzene';
+  formula: string;
+  title: Record<Locale, string>;
+  hybridLabel: string;
+  angleText: string;
+  atoms: MultiCenterAtom[];
+  bonds: Array<{ a: number; b: number; order: 1 | 1.5 | 2 | 3 }>;
+  delocalizedRingRadius?: number;
+  summary: Record<Locale, string>;
+}
+
+function buildMultiCenterModels(): Record<'ethene' | 'ethyne' | 'benzene', MultiCenterModel> {
+  // Ethene C2H4: planar in xy plane, C=C = 1.34 Å along x, C-H = 1.09 Å at 120 deg, parallel p_z pi overlap
+  const cc2 = 1.34;
+  const ch2 = 1.09;
+  const c60 = 0.5;
+  const s60 = Math.sqrt(3) / 2;
+  const ethene: MultiCenterModel = {
+    id: 'ethene',
+    formula: 'C₂H₄',
+    title: { vi: 'Ethene (C₂H₄, sp² + 1 hệ π)', en: 'Ethene (C₂H₄, sp² + 1 π bond)' },
+    hybridLabel: 'sp² (C=C)',
+    angleText: '120.0°',
+    atoms: [
+      { element: 'C', pos: [-cc2 / 2, 0, 0], hybridM: 2, piAxes: [[0, 0, 1]] },
+      { element: 'C', pos: [cc2 / 2, 0, 0], hybridM: 2, piAxes: [[0, 0, 1]] },
+      { element: 'H', pos: [-cc2 / 2 - ch2 * c60, ch2 * s60, 0] },
+      { element: 'H', pos: [-cc2 / 2 - ch2 * c60, -ch2 * s60, 0] },
+      { element: 'H', pos: [cc2 / 2 + ch2 * c60, ch2 * s60, 0] },
+      { element: 'H', pos: [cc2 / 2 + ch2 * c60, -ch2 * s60, 0] }
+    ],
+    bonds: [
+      { a: 0, b: 1, order: 2 },
+      { a: 0, b: 2, order: 1 },
+      { a: 0, b: 3, order: 1 },
+      { a: 1, b: 4, order: 1 },
+      { a: 1, b: 5, order: 1 }
+    ],
+    summary: {
+      vi: 'Hai nguyên tử carbon lai hoá sp² nằm cùng mặt phẳng xy tạo khung σ phẳng 120°. Hai orbital p_z song song xen phủ bên tạo liên kết π ngăn cản sự quay tự do quanh trục C=C.',
+      en: 'Two planar sp² carbons form a 120° σ framework in the xy plane while parallel p_z orbitals overlap side-on into a π bond that locks C=C rotation.'
+    }
+  };
+
+  // Ethyne C2H2: linear along x, C≡C = 1.20 Å, C-H = 1.06 Å, two orthogonal pi systems (p_y and p_z)
+  const cc3 = 1.2;
+  const ch3 = 1.06;
+  const ethyne: MultiCenterModel = {
+    id: 'ethyne',
+    formula: 'C₂H₂',
+    title: { vi: 'Ethyne (C₂H₂, sp + 2 hệ π trực giao)', en: 'Ethyne (C₂H₂, sp + 2 orthogonal π)' },
+    hybridLabel: 'sp (C≡C)',
+    angleText: '180.0°',
+    atoms: [
+      { element: 'C', pos: [-cc3 / 2, 0, 0], hybridM: 1, piAxes: [[0, 1, 0], [0, 0, 1]] },
+      { element: 'C', pos: [cc3 / 2, 0, 0], hybridM: 1, piAxes: [[0, 1, 0], [0, 0, 1]] },
+      { element: 'H', pos: [-cc3 / 2 - ch3, 0, 0] },
+      { element: 'H', pos: [cc3 / 2 + ch3, 0, 0] }
+    ],
+    bonds: [
+      { a: 0, b: 1, order: 3 },
+      { a: 0, b: 2, order: 1 },
+      { a: 1, b: 3, order: 1 }
+    ],
+    summary: {
+      vi: 'Hai carbon lai hoá sp tạo phân tử thẳng 180°. Mỗi carbon còn hai orbital p_y và p_z vuông góc nhau tạo thành 2 liên kết π trực giao bao quanh trục C≡C.',
+      en: 'Two sp carbons form a linear 180° σ backbone; orthogonal p_y and p_z pairs overlap into two perpendicular π bonds around the C≡C triple bond.'
+    }
+  };
+
+  // Benzene C6H6: planar hexagon in xy plane, C-C = 1.395 Å, C-H = 1.085 Å, 6 parallel p_z + delocalized pi rings
+  const rC = 1.395;
+  const rH = rC + 1.085;
+  const benzAtoms: MultiCenterAtom[] = [];
+  const benzBonds: Array<{ a: number; b: number; order: 1 | 1.5 | 2 | 3 }> = [];
+  for (let k = 0; k < 6; k++) {
+    const ang = (k * Math.PI) / 3;
+    benzAtoms.push({
+      element: 'C',
+      pos: [rC * Math.cos(ang), rC * Math.sin(ang), 0],
+      hybridM: 2,
+      piAxes: [[0, 0, 1]]
+    });
+  }
+  for (let k = 0; k < 6; k++) {
+    const ang = (k * Math.PI) / 3;
+    benzAtoms.push({
+      element: 'H',
+      pos: [rH * Math.cos(ang), rH * Math.sin(ang), 0]
+    });
+    benzBonds.push({ a: k, b: (k + 1) % 6, order: 1.5 });
+    benzBonds.push({ a: k, b: 6 + k, order: 1 });
+  }
+  const benzene: MultiCenterModel = {
+    id: 'benzene',
+    formula: 'C₆H₆',
+    title: { vi: 'Benzene (C₆H₆, sp² + vòng π 6 tâm)', en: 'Benzene (C₆H₆, sp² + 6-center π ring)' },
+    hybridLabel: 'sp² (thơm / aromatic)',
+    angleText: '120.0°',
+    atoms: benzAtoms,
+    bonds: benzBonds,
+    delocalizedRingRadius: rC,
+    summary: {
+      vi: 'Cả 6 carbon đều lai hoá sp² tạo lục giác đều phẳng (1.395 Å, 120°). 6 orbital p_z vuông góc mặt phẳng vòng liên hợp tạo hệ 6 electron π giải toả thành hai vành mây trên và dưới vòng.',
+      en: 'Six sp² carbons form a regular planar hexagon (1.395 Å, 120°); six parallel p_z orbitals conjugate into a delocalized 6-electron aromatic π cloud above and below the ring.'
+    }
+  };
+
+  return { ethene, ethyne, benzene };
+}
+
+export const MULTI_CENTER_MODELS = buildMultiCenterModels();

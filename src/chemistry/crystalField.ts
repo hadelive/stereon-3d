@@ -1,5 +1,5 @@
 import type { Locale } from '../i18n';
-import type { ComplexId, DOrbitalId } from '../lessonState';
+import type { CftGeometryId, ComplexId, DOrbitalId } from '../lessonState';
 import type { Vec3 } from './types';
 
 export type DOrbitalSet = 't2g' | 'eg';
@@ -173,10 +173,11 @@ export function buildDOrbitalMeshData(
   };
 }
 
-export type LigandKind = 'H2O' | 'CN' | 'F';
+export type LigandKind = 'H2O' | 'CN' | 'F' | 'Cl' | 'NH3-Cl';
 
 export interface ComplexSpec {
   id: ComplexId;
+  geometry: CftGeometryId;
   formula: string;
   shortLabel: string;
   metal: string;
@@ -185,10 +186,12 @@ export interface ComplexSpec {
   spinState: 'HS' | 'LS' | 'unique';
   fieldStrength: Record<Locale, string>;
   ligandKind: LigandKind;
-  donorElement: 'O' | 'C' | 'F';
+  donorElement: 'O' | 'C' | 'F' | 'Cl' | 'N';
   /** Fixed canonical order [xy, xz, yz, x2y2, z2] */
   occupancy: [0 | 1 | 2, 0 | 1 | 2, 0 | 1 | 2, 0 | 1 | 2, 0 | 1 | 2];
   supportsJahnTeller: boolean;
+  /** Textbook-sourced observed aqueous/solid color (qualitative; never fabricated wavelengths) */
+  sourcedColor?: { vi: string; en: string; hex: string };
   summary: Record<Locale, string>;
   olympiadNote: Record<Locale, string>;
 }
@@ -197,8 +200,9 @@ export interface DerivedCftMetrics {
   t2gCount: number;
   egCount: number;
   totalD: number;
-  /** Signed orbital energy relative to barycenter in units of Delta_o (excludes pairing energy P) */
+  /** Signed orbital energy relative to barycenter in units of Delta_o (Oh) or Delta_t (Td); null for D4h */
   cfseDeltaO: number;
+  cfseUnit: 'Δₒ' | 'Δₜ' | null;
   unpairedCount: number;
   totalSpinS: number;
   spinOnlyMuBM: number;
@@ -206,12 +210,19 @@ export interface DerivedCftMetrics {
 }
 
 export function deriveCftMetrics(
-  occupancy: readonly [number, number, number, number, number]
+  occupancy: readonly [number, number, number, number, number],
+  geometry: CftGeometryId = 'oh'
 ): DerivedCftMetrics {
   const t2gCount = occupancy[0] + occupancy[1] + occupancy[2];
   const egCount = occupancy[3] + occupancy[4];
   const totalD = t2gCount + egCount;
-  const cfseDeltaO = (-2 * t2gCount + 3 * egCount) / 5;
+  const cfseDeltaO =
+    geometry === 'oh'
+      ? (-2 * t2gCount + 3 * egCount) / 5
+      : geometry === 'td'
+        ? (-3 * egCount + 2 * t2gCount) / 5
+        : 0;
+  const cfseUnit = geometry === 'oh' ? 'Δₒ' : geometry === 'td' ? 'Δₜ' : null;
   const unpairedCount = occupancy.filter((v) => v === 1).length;
   const totalSpinS = unpairedCount / 2;
   const spinOnlyMuBM = Math.sqrt(unpairedCount * (unpairedCount + 2));
@@ -220,6 +231,7 @@ export function deriveCftMetrics(
     egCount,
     totalD,
     cfseDeltaO,
+    cfseUnit,
     unpairedCount,
     totalSpinS,
     spinOnlyMuBM,
@@ -227,9 +239,78 @@ export function deriveCftMetrics(
   };
 }
 
+export interface SpectrochemicalEntry {
+  id: 'I' | 'Br' | 'Cl' | 'F' | 'H2O' | 'NH3' | 'CN';
+  label: string;
+  strengthRank: number;
+  fe2Spin: 'HS' | 'LS';
+  fe3Spin: 'HS' | 'LS';
+  note: Record<Locale, string>;
+}
+
+export const SPECTROCHEMICAL_SERIES: readonly SpectrochemicalEntry[] = [
+  {
+    id: 'I',
+    label: 'I⁻',
+    strengthRank: 1,
+    fe2Spin: 'HS',
+    fe3Spin: 'HS',
+    note: { vi: 'Phối tử cho π rất yếu → Δₒ nhỏ, spin cao.', en: 'Strong π-donor, very weak field → small Δₒ, high spin.' }
+  },
+  {
+    id: 'Br',
+    label: 'Br⁻',
+    strengthRank: 2,
+    fe2Spin: 'HS',
+    fe3Spin: 'HS',
+    note: { vi: 'Trường yếu (cho π) → Δₒ < P, spin cao.', en: 'Weak-field π-donor → Δₒ < P, high spin.' }
+  },
+  {
+    id: 'Cl',
+    label: 'Cl⁻',
+    strengthRank: 3,
+    fe2Spin: 'HS',
+    fe3Spin: 'HS',
+    note: { vi: 'Trường yếu (cho π) → Δₒ < P, spin cao.', en: 'Weak-field π-donor → Δₒ < P, high spin.' }
+  },
+  {
+    id: 'F',
+    label: 'F⁻',
+    strengthRank: 4,
+    fe2Spin: 'HS',
+    fe3Spin: 'HS',
+    note: { vi: 'Trường yếu → [FeF₆]³⁻ giữ trọn 5 electron độc thân.', en: 'Weak field → [FeF₆]³⁻ stays high spin (5 unpaired e⁻).' }
+  },
+  {
+    id: 'H2O',
+    label: 'H₂O',
+    strengthRank: 5,
+    fe2Spin: 'HS',
+    fe3Spin: 'HS',
+    note: { vi: 'Trường trung bình yếu → Fe²⁺/Fe³⁺ đều spin cao.', en: 'Weak-to-moderate field → Fe²⁺/Fe³⁺ remain high spin.' }
+  },
+  {
+    id: 'NH3',
+    label: 'NH₃',
+    strengthRank: 6,
+    fe2Spin: 'HS',
+    fe3Spin: 'HS',
+    note: { vi: 'Phối tử cho σ trung bình mạnh (với Co³⁺ gây spin thấp, với Fe²⁺ thường vẫn spin cao).', en: 'Moderate σ-donor (low spin with Co³⁺; Fe²⁺ stays high spin).' }
+  },
+  {
+    id: 'CN',
+    label: 'CN⁻',
+    strengthRank: 7,
+    fe2Spin: 'LS',
+    fe3Spin: 'LS',
+    note: { vi: 'Phối tử nhận π rất mạnh → Δₒ > P, ép Fe²⁺ và Fe³⁺ sang spin thấp.', en: 'Strong π-acceptor → large Δₒ > P, driving Fe²⁺ and Fe³⁺ low spin.' }
+  }
+];
+
 export const OCTAHEDRAL_COMPLEXES: readonly ComplexSpec[] = [
   {
     id: 'fe-h2o-2',
+    geometry: 'oh',
     formula: '[Fe(H₂O)₆]²⁺',
     shortLabel: '[Fe(H₂O)₆]²⁺ (HS)',
     metal: 'Fe²⁺',
@@ -241,6 +322,7 @@ export const OCTAHEDRAL_COMPLEXES: readonly ComplexSpec[] = [
     donorElement: 'O',
     occupancy: [2, 1, 1, 1, 1],
     supportsJahnTeller: false,
+    sourcedColor: { vi: 'Xanh lục nhạt (dung dịch nước)', en: 'Pale green (aqueous)', hex: '#86efac' },
     summary: {
       vi: 'H₂O gây tách mức Δₒ nhỏ hơn năng lượng ghép đôi P nên electron ưu tiên điền lên e_g trước khi ghép đôi: t₂g⁴ e_g², 4 electron độc thân (spin cao, thuận từ mạnh).',
       en: 'Aqua ligands produce Δₒ < P, so electrons populate e_g before pairing: t₂g⁴ e_g² with 4 unpaired electrons (high spin, strongly paramagnetic).'
@@ -252,6 +334,7 @@ export const OCTAHEDRAL_COMPLEXES: readonly ComplexSpec[] = [
   },
   {
     id: 'fe-cn-4',
+    geometry: 'oh',
     formula: '[Fe(CN)₆]⁴⁻',
     shortLabel: '[Fe(CN)₆]⁴⁻ (LS)',
     metal: 'Fe²⁺',
@@ -263,6 +346,7 @@ export const OCTAHEDRAL_COMPLEXES: readonly ComplexSpec[] = [
     donorElement: 'C',
     occupancy: [2, 2, 2, 0, 0],
     supportsJahnTeller: false,
+    sourcedColor: { vi: 'Vàng nhạt (hấp thụ vùng tím/UV gần)', en: 'Pale yellow (violet/near-UV absorption)', hex: '#fde047' },
     summary: {
       vi: 'CN⁻ phối trí qua nguyên tử C là phối tử trường mạnh (Δₒ > P), ép toàn bộ 6 electron ghép đôi gọn trong t₂g⁶ e_g⁰ → nghịch từ (μₛ = 0 BM) và CFSE = −2.4 Δₒ.',
       en: 'Carbon-bound cyanide is a strong-field ligand (Δₒ > P), forcing all six electrons into t₂g⁶ e_g⁰ → diamagnetic (μₛ = 0 BM) with CFSE = −2.4 Δₒ.'
@@ -274,6 +358,7 @@ export const OCTAHEDRAL_COMPLEXES: readonly ComplexSpec[] = [
   },
   {
     id: 'fe-f-3',
+    geometry: 'oh',
     formula: '[FeF₆]³⁻',
     shortLabel: '[FeF₆]³⁻ (HS)',
     metal: 'Fe³⁺',
@@ -285,6 +370,7 @@ export const OCTAHEDRAL_COMPLEXES: readonly ComplexSpec[] = [
     donorElement: 'F',
     occupancy: [1, 1, 1, 1, 1],
     supportsJahnTeller: false,
+    sourcedColor: { vi: 'Không màu (chuyển mức d–d bị cấm spin)', en: 'Colorless (spin-forbidden d–d transitions)', hex: '#e5e7eb' },
     summary: {
       vi: 'Ion d⁵ trong trường yếu F⁻ điền nửa đầy đều cả 5 orbital d (t₂g³ e_g²), cho 5 electron độc thân (μₛ = 5.92 BM) và CFSE = 0 Δₒ.',
       en: 'A d⁵ ion in the weak F⁻ field half-fills all five d-orbitals (t₂g³ e_g²), yielding 5 unpaired electrons (μₛ = 5.92 BM) and zero CFSE.'
@@ -296,6 +382,7 @@ export const OCTAHEDRAL_COMPLEXES: readonly ComplexSpec[] = [
   },
   {
     id: 'fe-cn-3',
+    geometry: 'oh',
     formula: '[Fe(CN)₆]³⁻',
     shortLabel: '[Fe(CN)₆]³⁻ (LS)',
     metal: 'Fe³⁺',
@@ -307,6 +394,7 @@ export const OCTAHEDRAL_COMPLEXES: readonly ComplexSpec[] = [
     donorElement: 'C',
     occupancy: [2, 2, 1, 0, 0],
     supportsJahnTeller: false,
+    sourcedColor: { vi: 'Đỏ cam / vàng đậm (chuyển điện tích LMCT)', en: 'Red-orange / deep yellow (LMCT band)', hex: '#f97316' },
     summary: {
       vi: 'Phức ferricyanide (d⁵ spin thấp): 5 electron dồn hết vào bộ t₂g⁵ e_g⁰, chỉ còn 1 electron độc thân (μₛ = 1.73 BM) và CFSE = −2.0 Δₒ.',
       en: 'Ferricyanide (d⁵ low spin) packs all five electrons into t₂g⁵ e_g⁰, leaving 1 unpaired electron (μₛ = 1.73 BM) and CFSE = −2.0 Δₒ.'
@@ -318,6 +406,7 @@ export const OCTAHEDRAL_COMPLEXES: readonly ComplexSpec[] = [
   },
   {
     id: 'cr-h2o-3',
+    geometry: 'oh',
     formula: '[Cr(H₂O)₆]³⁺',
     shortLabel: '[Cr(H₂O)₆]³⁺ (d³)',
     metal: 'Cr³⁺',
@@ -329,6 +418,7 @@ export const OCTAHEDRAL_COMPLEXES: readonly ComplexSpec[] = [
     donorElement: 'O',
     occupancy: [1, 1, 1, 0, 0],
     supportsJahnTeller: false,
+    sourcedColor: { vi: 'Tím lam (dung dịch nước)', en: 'Blue-violet (aqueous)', hex: '#818cf8' },
     summary: {
       vi: 'Với cấu hình d³, quy tắc Hund luôn điền 3 electron độc thân vào 3 orbital t₂g (t₂g³ e_g⁰, μₛ = 3.87 BM, CFSE = −1.2 Δₒ) bất kể trường yếu hay mạnh.',
       en: 'For d³, Hund’s rule always places one electron in each t₂g orbital (t₂g³ e_g⁰, μₛ = 3.87 BM, CFSE = −1.2 Δₒ), with no HS/LS alternative.'
@@ -340,6 +430,7 @@ export const OCTAHEDRAL_COMPLEXES: readonly ComplexSpec[] = [
   },
   {
     id: 'cu-jt',
+    geometry: 'oh',
     formula: '[Cu(H₂O)₆]²⁺',
     shortLabel: 'Cu²⁺ (d⁹ Jahn–Teller)',
     metal: 'Cu²⁺',
@@ -351,6 +442,7 @@ export const OCTAHEDRAL_COMPLEXES: readonly ComplexSpec[] = [
     donorElement: 'O',
     occupancy: [2, 2, 2, 1, 2],
     supportsJahnTeller: true,
+    sourcedColor: { vi: 'Xanh lam sáng (hấp thụ đỏ / cận hồng ngoại)', en: 'Light blue (red / near-IR absorption)', hex: '#38bdf8' },
     summary: {
       vi: 'Cấu hình d⁹ (t₂g⁶ e_g³) điền không đối xứng ở mức e_g suy biến. Kéo dài hai liên kết trục ±z làm hạ năng lượng d_{z²} (chứa 2 e) và đẩy d_{x²-y²} lên cao hơn (chứa 1 e độc thân).',
       en: 'Octahedral d⁹ (t₂g⁶ e_g³) has an unevenly occupied degenerate e_g set. Axial elongation along ±z stabilizes d_{z²} (2 e) relative to d_{x²-y²} (1 unpaired e), lowering total electronic energy.'
@@ -359,11 +451,150 @@ export const OCTAHEDRAL_COMPLEXES: readonly ComplexSpec[] = [
       vi: 'Giá trị CFSE = −0.6 Δₒ áp dụng cho bát diện đều chưa biến dạng; thanh kéo dài trục (0–30%) minh họa định tính trật tự tách mức D₄h (không gán công thức ΔE/Å tùy tiện).',
       en: 'CFSE = −0.6 Δₒ belongs to the undistorted octahedral parent; the 0–30% elongation slider is a qualitative schematic of D₄h level ordering without an invented energy-vs-bond-length formula.'
     }
+  },
+  {
+    id: 'co-cl-4',
+    geometry: 'td',
+    formula: '[CoCl₄]²⁻',
+    shortLabel: '[CoCl₄]²⁻ (T_d, d⁷)',
+    metal: 'Co²⁺',
+    metalColor: 0x1d4ed8,
+    dCount: 7,
+    spinState: 'HS',
+    fieldStrength: { vi: 'Trường tứ diện T_d (Δₜ ≈ 4/9 Δₒ → luôn spin cao)', en: 'Tetrahedral field T_d (Δₜ ≈ 4/9 Δₒ → always high spin)' },
+    ligandKind: 'Cl',
+    donorElement: 'Cl',
+    occupancy: [1, 1, 1, 2, 2],
+    supportsJahnTeller: false,
+    sourcedColor: { vi: 'Xanh dương đậm (tứ diện, chuyển mức cho phép Laporte)', en: 'Deep blue (Laporte-allowed tetrahedral band)', hex: '#2563eb' },
+    summary: {
+      vi: 'Trong trường tứ diện T_d, các phối tử nằm ở 4 đỉnh lập phương gần bộ t₂ (d_xy, d_xz, d_yz) hơn bộ e (d_{z²}, d_{x²-y²}) nên thứ tự tách mức đảo ngược: e (−0.6 Δₜ) < t₂ (+0.4 Δₜ). Cấu hình e⁴ t₂³ cho 3 e⁻ độc thân (μₛ = 3.87 BM).',
+      en: 'In a tetrahedral T_d field, ligands approach the t₂ orbitals (d_xy, d_xz, d_yz) more closely than e (d_{z²}, d_{x²-y²}), inverting the splitting: e (−0.6 Δₜ) < t₂ (+0.4 Δₜ). Configuration e⁴ t₂³ gives 3 unpaired e⁻ (μₛ = 3.87 BM).'
+    },
+    olympiadNote: {
+      vi: 'Ví dụ kinh điển giải thích sự đổi màu từ [Co(H₂O)₆]²⁺ (hồng, bát diện) sang [CoCl₄]²⁻ (xanh dương đậm, tứ diện) khi thêm HCl đặc.',
+      en: 'Classic thermochromic / ligand-exchange transition from pink octahedral [Co(H₂O)₆]²⁺ to intense blue tetrahedral [CoCl₄]²⁻ in concentrated HCl.'
+    }
+  },
+  {
+    id: 'fe-cl-4',
+    geometry: 'td',
+    formula: '[FeCl₄]⁻',
+    shortLabel: '[FeCl₄]⁻ (T_d, d⁵)',
+    metal: 'Fe³⁺',
+    metalColor: 0x9a3412,
+    dCount: 5,
+    spinState: 'HS',
+    fieldStrength: { vi: 'Trường tứ diện T_d (Cl⁻ yếu)', en: 'Tetrahedral field T_d (weak Cl⁻)' },
+    ligandKind: 'Cl',
+    donorElement: 'Cl',
+    occupancy: [1, 1, 1, 1, 1],
+    supportsJahnTeller: false,
+    sourcedColor: { vi: 'Vàng tươi (dung dịch HCl đặc)', en: 'Bright yellow (concentrated HCl)', hex: '#facc15' },
+    summary: {
+      vi: 'Ion d⁵ trong trường tứ diện điền nửa đầy cả 5 orbital (e² t₂³): 5 electron độc thân (μₛ = 5.92 BM) và CFSE = 2(−0.6) + 3(+0.4) = 0.0 Δₜ.',
+      en: 'Tetrahedral d⁵ half-fills all five orbitals (e² t₂³): 5 unpaired electrons (μₛ = 5.92 BM) with exact zero barycenter CFSE = 2(−0.6) + 3(+0.4) = 0.0 Δₜ.'
+    },
+    olympiadNote: {
+      vi: 'Vì Δₜ ≈ (4/9) Δₒ rất nhỏ nên phức tứ diện hầu như luôn ở trạng thái spin cao.',
+      en: 'Because Δₜ ≈ (4/9) Δₒ is smaller than pairing energy P, tetrahedral complexes are almost universally high spin.'
+    }
+  },
+  {
+    id: 'ni-cn-4',
+    geometry: 'd4h',
+    formula: '[Ni(CN)₄]²⁻',
+    shortLabel: '[Ni(CN)₄]²⁻ (D₄h, d⁸)',
+    metal: 'Ni²⁺',
+    metalColor: 0x15803d,
+    dCount: 8,
+    spinState: 'LS',
+    fieldStrength: { vi: 'Vuông phẳng D₄h (CN⁻ trường mạnh, mặt phẳng xy)', en: 'Square planar D₄h (strong-field CN⁻ in xy plane)' },
+    ligandKind: 'CN',
+    donorElement: 'C',
+    occupancy: [2, 2, 2, 0, 2],
+    supportsJahnTeller: false,
+    sourcedColor: { vi: 'Vàng cam (nghịch từ)', en: 'Yellow-orange (diamagnetic)', hex: '#fbbf24' },
+    summary: {
+      vi: 'Khi bỏ hoàn toàn 2 phối tử trục ±z và 4 phối tử CN⁻ mạnh áp sát dọc ±x, ±y, orbital d_{x²-y²} bị đẩy lên rất cao và bỏ trống. 8 electron ghép đôi hoàn toàn trong d_xz, d_yz, d_{z²}, d_xy → nghịch từ (μₛ = 0.00 BM).',
+      en: 'Removing the ±z ligands while four strong-field CN⁻ ligands approach along ±x, ±y raises d_{x²-y²} sharply above the other four orbitals. All 8 electrons pair below it → diamagnetic (μₛ = 0.00 BM).'
+    },
+    olympiadNote: {
+      vi: 'HSGQG 2016 (nhóm Ni/Pt): So sánh [NiCl₄]²⁻ (tứ diện, thuận từ 2 e⁻ độc thân) với [Ni(CN)₄]²⁻ (vuông phẳng, nghịch từ 0 e⁻ độc thân).',
+      en: 'Classic d⁸ contrast: tetrahedral [NiCl₄]²⁻ is paramagnetic (2 unpaired e⁻) whereas square-planar [Ni(CN)₄]²⁻ is diamagnetic (0 unpaired e⁻).'
+    }
+  },
+  {
+    id: 'pt-cisplatin',
+    geometry: 'd4h',
+    formula: 'cis-[Pt(NH₃)₂Cl₂]',
+    shortLabel: 'cis-[Pt(NH₃)₂Cl₂] (vuông phẳng)',
+    metal: 'Pt²⁺',
+    metalColor: 0x475569,
+    dCount: 8,
+    spinState: 'LS',
+    fieldStrength: {
+      vi: 'Hình học vuông phẳng (đối xứng nhóm điểm C₂v do 2 NH₃ và 2 Cl⁻ ở vị trí cis)',
+      en: 'Square-planar geometry (idealized C₂v point group due to cis NH₃/Cl⁻ ligands)'
+    },
+    ligandKind: 'NH3-Cl',
+    donorElement: 'N',
+    occupancy: [2, 2, 2, 0, 2],
+    supportsJahnTeller: false,
+    sourcedColor: { vi: 'Vàng chanh (tinh thể cisplatin)', en: 'Pale yellow (cisplatin solid)', hex: '#fef08a' },
+    summary: {
+      vi: 'Kim loại chuyển tiếp 5d (Pt²⁺, d⁸) có năng lượng tách mức rất lớn nên luôn tạo phức vuông phẳng spin thấp (orbital d_{x²-y²} hướng về 4 phối tử bị bỏ trống, nghịch từ); do có hai cặp phối tử khác loại ở vị trí cis nên nhóm đối xứng thực là C₂v (không phải D₄h như [Ni(CN)₄]²⁻).',
+      en: '5d⁸ Pt(II) has large splitting and adopts low-spin square-planar geometry (empty d_{x²-y²}, diamagnetic). Because two NH₃ and two Cl⁻ ligands sit cis, its idealized coordination symmetry is C₂v rather than D₄h.'
+    },
+    olympiadNote: {
+      vi: 'Hiệu ứng trans quyết định chọn lọc đồng phân cis- vs trans-[Pt(NH₃)₂Cl₂] trong tổng hợp cisplatin.',
+      en: 'The trans effect governs selective synthesis of cis- vs trans-[Pt(NH₃)₂Cl₂] (cisplatin).'
+    }
   }
 ];
 
+export function getComplexesByGeometry(geometry: CftGeometryId): ComplexSpec[] {
+  return OCTAHEDRAL_COMPLEXES.filter((c) => c.geometry === geometry);
+}
+
 export function getComplexById(id: ComplexId): ComplexSpec {
   return OCTAHEDRAL_COMPLEXES.find((c) => c.id === id) ?? OCTAHEDRAL_COMPLEXES[0];
+}
+
+/**
+ * Returns ligand donor positions in canonical Cartesian (x, y, z) Å for Oh (6), Td (4), or D4h (4).
+ */
+export function complexDonorPositions(
+  geometry: CftGeometryId,
+  equatorialDist = 2.55,
+  elongation = 0
+): Array<{ axis: string; pos: Vec3; isAxial: boolean; slotIndex: number }> {
+  if (geometry === 'td') {
+    const s = equatorialDist / Math.sqrt(3);
+    return [
+      { axis: 'T1', pos: [s, s, s], isAxial: false, slotIndex: 0 },
+      { axis: 'T2', pos: [s, -s, -s], isAxial: false, slotIndex: 1 },
+      { axis: 'T3', pos: [-s, s, -s], isAxial: false, slotIndex: 2 },
+      { axis: 'T4', pos: [-s, -s, s], isAxial: false, slotIndex: 3 }
+    ];
+  }
+  if (geometry === 'd4h') {
+    return [
+      { axis: '+x', pos: [equatorialDist, 0, 0], isAxial: false, slotIndex: 0 },
+      { axis: '+y', pos: [0, equatorialDist, 0], isAxial: false, slotIndex: 1 },
+      { axis: '−x', pos: [-equatorialDist, 0, 0], isAxial: false, slotIndex: 2 },
+      { axis: '−y', pos: [0, -equatorialDist, 0], isAxial: false, slotIndex: 3 }
+    ];
+  }
+  const axialDist = equatorialDist * (1 + Math.max(0, Math.min(0.3, elongation)));
+  return [
+    { axis: '+x', pos: [equatorialDist, 0, 0], isAxial: false, slotIndex: 0 },
+    { axis: '−x', pos: [-equatorialDist, 0, 0], isAxial: false, slotIndex: 1 },
+    { axis: '+y', pos: [0, equatorialDist, 0], isAxial: false, slotIndex: 2 },
+    { axis: '−y', pos: [0, -equatorialDist, 0], isAxial: false, slotIndex: 3 },
+    { axis: '+z', pos: [0, 0, axialDist], isAxial: true, slotIndex: 4 },
+    { axis: '−z', pos: [0, 0, -axialDist], isAxial: true, slotIndex: 5 }
+  ];
 }
 
 /**
@@ -374,13 +605,5 @@ export function octahedralDonorPositions(
   equatorialDist = 2.55,
   elongation = 0
 ): Array<{ axis: string; pos: Vec3; isAxial: boolean }> {
-  const axialDist = equatorialDist * (1 + Math.max(0, Math.min(0.3, elongation)));
-  return [
-    { axis: '+x', pos: [equatorialDist, 0, 0], isAxial: false },
-    { axis: '−x', pos: [-equatorialDist, 0, 0], isAxial: false },
-    { axis: '+y', pos: [0, equatorialDist, 0], isAxial: false },
-    { axis: '−y', pos: [0, -equatorialDist, 0], isAxial: false },
-    { axis: '+z', pos: [0, 0, axialDist], isAxial: true },
-    { axis: '−z', pos: [0, 0, -axialDist], isAxial: true }
-  ];
+  return complexDonorPositions('oh', equatorialDist, elongation);
 }

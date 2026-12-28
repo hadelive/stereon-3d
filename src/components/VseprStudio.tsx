@@ -3,10 +3,12 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { ArrowUpRight, Compass, Layers, Minus, Orbit, Plus, RefreshCw, RotateCcw } from 'lucide-react';
 import { Locale, UiStrings } from '../i18n';
+import type { VseprMultiCenterId } from '../lessonState';
 import { isValidVseprConfig, solveVsepr } from '../chemistry/vsepr';
 import {
   buildHybridLatheProfiles,
-  describeHybridOverlay
+  describeHybridOverlay,
+  MULTI_CENTER_MODELS
 } from '../chemistry/hybridOrbitals';
 import { attachWebglContextLifecycle } from './webglLifecycle';
 
@@ -89,8 +91,20 @@ interface VseprStudioProps {
   strings: UiStrings;
   presentMode: boolean;
   drawingActive?: boolean;
-  initialConfig?: { single: number; double: number; lone: number; hybrid?: boolean };
-  onStateChange?: (cfg: { single: number; double: number; lone: number; hybrid: boolean }) => void;
+  initialConfig?: {
+    single: number;
+    double: number;
+    lone: number;
+    hybrid?: boolean;
+    multiCenter?: VseprMultiCenterId;
+  };
+  onStateChange?: (cfg: {
+    single: number;
+    double: number;
+    lone: number;
+    hybrid: boolean;
+    multiCenter: VseprMultiCenterId;
+  }) => void;
   onSwitchToField?: () => void;
   onViewportChange?: () => void;
   overlay?: React.ReactNode;
@@ -111,6 +125,9 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
   const [doubleCount, setDoubleCount] = useState<number>(initialConfig?.double ?? 0);
   const [loneCount, setLoneCount] = useState<number>(initialConfig?.lone ?? 1);
   const [showHybrids, setShowHybrids] = useState<boolean>(initialConfig?.hybrid ?? false);
+  const [multiCenter, setMultiCenter] = useState<VseprMultiCenterId>(
+    initialConfig?.multiCenter ?? 'single'
+  );
 
   const totalBonds = singleCount + doubleCount;
   const solved = useMemo(() => solveVsepr(totalBonds, loneCount), [totalBonds, loneCount]);
@@ -118,16 +135,18 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
     () => describeHybridOverlay(singleCount, doubleCount, loneCount),
     [singleCount, doubleCount, loneCount]
   );
-  const effectiveShowHybrids = showHybrids && hybridSpec.supported;
+  const effectiveShowHybrids = multiCenter === 'single' && showHybrids && hybridSpec.supported;
+  const activeMultiModel = multiCenter !== 'single' ? MULTI_CENTER_MODELS[multiCenter] : null;
 
   useEffect(() => {
     onStateChange?.({
       single: singleCount,
       double: doubleCount,
       lone: loneCount,
-      hybrid: effectiveShowHybrids
+      hybrid: effectiveShowHybrids,
+      multiCenter
     });
-  }, [singleCount, doubleCount, loneCount, effectiveShowHybrids, onStateChange]);
+  }, [singleCount, doubleCount, loneCount, effectiveShowHybrids, multiCenter, onStateChange]);
   const [showLonePairs, setShowLonePairs] = useState<boolean>(true);
   const [showAngles, setShowAngles] = useState<boolean>(true);
   const [showDipole, setShowDipole] = useState<boolean>(true);
@@ -163,7 +182,8 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
     polar: solved.polar,
     showLonePairs,
     showAngles,
-    showDipole
+    showDipole,
+    isMultiCenter: multiCenter !== 'single'
   });
   targetRef.current = {
     bondDirs: solved.bondDirs.map((d) => new THREE.Vector3(...d).normalize()),
@@ -173,7 +193,8 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
     polar: solved.polar,
     showLonePairs,
     showAngles,
-    showDipole
+    showDipole,
+    isMultiCenter: multiCenter !== 'single'
   };
 
   useEffect(() => {
@@ -373,10 +394,11 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
         typeof window !== 'undefined' &&
         window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       const relaxAlpha = prefersReduced ? 1 : 0.16;
+      centerMesh.visible = !tgt.isMultiCenter;
 
       for (let i = 0; i < bondSlots.length; i++) {
         const slot = bondSlots[i];
-        const want = tgt.bondDirs[i];
+        const want = tgt.isMultiCenter ? undefined : tgt.bondDirs[i];
         if (!want) {
           slot.active = false;
           slot.atom.visible = false;
@@ -426,7 +448,7 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
 
       for (let i = 0; i < loneSlots.length; i++) {
         const slot = loneSlots[i];
-        const want = tgt.loneDirs[i];
+        const want = tgt.isMultiCenter ? undefined : tgt.loneDirs[i];
         const vis = Boolean(want && tgt.showLonePairs);
         slot.mesh.visible = vis;
         slot.wire.visible = vis;
@@ -457,7 +479,7 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
       }
 
       // Live 3D Bond Angle Arc between adjacent bond 0 and bond 1, with live derived degree readout!
-      const showArc = tgt.showAngles && tgt.bondDirs.length >= 2;
+      const showArc = !tgt.isMultiCenter && tgt.showAngles && tgt.bondDirs.length >= 2;
       arcLine.visible = showArc;
       const angleEl = angleTagRef.current;
       if (showArc) {
@@ -502,7 +524,7 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
         angleEl.style.opacity = '0';
       }
 
-      const showDip = Boolean(tgt.showDipole && tgt.polar && tgt.dipoleDir);
+      const showDip = Boolean(!tgt.isMultiCenter && tgt.showDipole && tgt.polar && tgt.dipoleDir);
       dipoleArrow.visible = showDip;
       if (showDip && tgt.dipoleDir) {
         dipoleArrow.setDirection(tgt.dipoleDir);
@@ -585,6 +607,114 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
         obj.material.dispose();
         disposedMats.add(obj.material);
       }
+    }
+
+    if (activeMultiModel) {
+      const upVec = new THREE.Vector3(0, 1, 0);
+      const cGeo = new THREE.SphereGeometry(0.32, 26, 18);
+      const hGeo = new THREE.SphereGeometry(0.2, 20, 14);
+      const bGeo = new THREE.CylinderGeometry(1, 1, 1, 14);
+      const cMat = new THREE.MeshPhysicalMaterial({ color: 0x2c2d31, roughness: 0.25, clearcoat: 0.45 });
+      const hMat = new THREE.MeshPhysicalMaterial({ color: 0xe7e5df, roughness: 0.3, clearcoat: 0.3 });
+      const bMat = new THREE.MeshPhysicalMaterial({ color: 0x52525b, roughness: 0.38 });
+
+      const vecs = activeMultiModel.atoms.map((a) => new THREE.Vector3(...a.pos));
+      activeMultiModel.atoms.forEach((a, i) => {
+        const m = new THREE.Mesh(a.element === 'C' ? cGeo : hGeo, a.element === 'C' ? cMat : hMat);
+        m.position.copy(vecs[i]);
+        m.castShadow = true;
+        grp.add(m);
+      });
+
+      const addStick = (pa: THREE.Vector3, pb: THREE.Vector3, r: number) => {
+        const dir = new THREE.Vector3().subVectors(pb, pa);
+        const m = new THREE.Mesh(bGeo, bMat);
+        m.position.copy(pa).addScaledVector(dir, 0.5);
+        m.quaternion.setFromUnitVectors(upVec, dir.clone().normalize());
+        m.scale.set(r, dir.length(), r);
+        grp.add(m);
+      };
+
+      activeMultiModel.bonds.forEach((b) => {
+        const pa = vecs[b.a];
+        const pb = vecs[b.b];
+        if (b.order >= 2) {
+          const dir = new THREE.Vector3().subVectors(pb, pa).normalize();
+          const perp = new THREE.Vector3(0, 0, 1);
+          if (Math.abs(dir.dot(perp)) > 0.9) perp.set(0, 1, 0);
+          perp.crossVectors(dir, perp).normalize().multiplyScalar(0.06);
+          addStick(pa.clone().add(perp), pb.clone().add(perp), 0.055);
+          addStick(pa.clone().sub(perp), pb.clone().sub(perp), 0.055);
+          if (b.order === 3) addStick(pa, pb, 0.055);
+        } else {
+          // Single σ stick for C-H, C-C, and benzene aromatic σ ring (delocalized π rings shown above/below)
+          addStick(pa, pb, 0.072);
+        }
+      });
+
+      // Unhybridized p orbitals on every sp / sp2 carbon
+      const pPts: THREE.Vector2[] = [];
+      for (let i = 0; i <= 20; i++) {
+        const a = (i / 20) * (Math.PI / 2);
+        const rad = 1.05 * Math.cos(a);
+        pPts.push(new THREE.Vector2(Math.max(0.001, rad * Math.sin(a)), rad * Math.cos(a)));
+      }
+      const pLobeGeo = new THREE.LatheGeometry(pPts, 20);
+      const pColors: Array<[number, number]> = [
+        [0x0f766e, 0xd97706],
+        [0x7b3fb8, 0xc84324]
+      ];
+      activeMultiModel.atoms.forEach((a, i) => {
+        if (!a.piAxes) return;
+        a.piAxes.forEach((axisArr, axIdx) => {
+          const [colPos, colNeg] = pColors[axIdx % pColors.length];
+          const pMatPos = new THREE.MeshPhysicalMaterial({
+            color: colPos,
+            transparent: true,
+            opacity: 0.34,
+            side: THREE.DoubleSide,
+            depthWrite: false
+          });
+          const pMatNeg = new THREE.MeshPhysicalMaterial({
+            color: colNeg,
+            transparent: true,
+            opacity: 0.34,
+            side: THREE.DoubleSide,
+            depthWrite: false
+          });
+          const ax = new THREE.Vector3(...axisArr).normalize();
+          const top = new THREE.Mesh(pLobeGeo, pMatPos);
+          top.position.copy(vecs[i]);
+          top.quaternion.setFromUnitVectors(upVec, ax);
+          const bot = new THREE.Mesh(pLobeGeo, pMatNeg);
+          bot.position.copy(vecs[i]);
+          bot.quaternion.setFromUnitVectors(upVec, ax.clone().negate());
+          grp.add(top, bot);
+        });
+      });
+
+      // Benzene delocalized aromatic pi rings above (+z) and below (-z)
+      if (activeMultiModel.delocalizedRingRadius) {
+        const ringGeo = new THREE.TorusGeometry(activeMultiModel.delocalizedRingRadius, 0.14, 14, 48);
+        const ringPosMat = new THREE.MeshPhysicalMaterial({
+          color: 0x0f766e,
+          transparent: true,
+          opacity: 0.32,
+          depthWrite: false
+        });
+        const ringNegMat = new THREE.MeshPhysicalMaterial({
+          color: 0xd97706,
+          transparent: true,
+          opacity: 0.32,
+          depthWrite: false
+        });
+        const topRing = new THREE.Mesh(ringGeo, ringPosMat);
+        topRing.position.z = 0.62;
+        const botRing = new THREE.Mesh(ringGeo, ringNegMat);
+        botRing.position.z = -0.62;
+        grp.add(topRing, botRing);
+      }
+      return;
     }
 
     if (!effectiveShowHybrids || !hybridSpec.m) return;
@@ -748,7 +878,7 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
         }
       }
     }
-  }, [effectiveShowHybrids, hybridSpec, solved.bondDirs, solved.loneDirs, doubleCount]);
+  }, [activeMultiModel, effectiveShowHybrids, hybridSpec, solved.bondDirs, solved.loneDirs, doubleCount]);
 
   useEffect(() => {
     if (resetSignal === 0) return;
@@ -784,9 +914,13 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
               </nav>
             )}
             <div className="float-formula-head">
-              <span className="stage-category">{solved.formula}</span>
+              <span className="stage-category">
+                {activeMultiModel ? activeMultiModel.formula : solved.formula}
+              </span>
               <span className="float-equation">
-                {solved.molecularGeo[locale]} ({solved.hybrid}, {solved.angleText})
+                {activeMultiModel
+                  ? `${activeMultiModel.title[locale]} (${activeMultiModel.angleText})`
+                  : `${solved.molecularGeo[locale]} (${solved.hybrid}, ${solved.angleText})`}
               </span>
             </div>
           </div>
@@ -886,13 +1020,17 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
           <div className="preset-row" role="group" aria-label={strings.presets}>
             {REAL_PRESETS.map((p) => {
               const active =
-                p.single === singleCount && p.double === doubleCount && p.lone === loneCount;
+                multiCenter === 'single' &&
+                p.single === singleCount &&
+                p.double === doubleCount &&
+                p.lone === loneCount;
               return (
                 <button
                   key={p.name}
                   type="button"
                   className={`segment-btn ${active ? 'is-active' : ''}`}
                   onClick={() => {
+                    setMultiCenter('single');
                     setSingleCount(p.single);
                     setDoubleCount(p.double);
                     setLoneCount(p.lone);
@@ -902,6 +1040,22 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
                 </button>
               );
             })}
+            {(
+              [
+                ['ethene', 'C₂H₄ (sp²+π)'],
+                ['ethyne', 'C₂H₂ (sp+2π)'],
+                ['benzene', locale === 'vi' ? 'C₆H₆ (π vòng)' : 'C₆H₆ (aromatic π)']
+              ] as Array<['ethene' | 'ethyne' | 'benzene', string]>
+            ).map(([mcId, lbl]) => (
+              <button
+                key={mcId}
+                type="button"
+                className={`segment-btn ${multiCenter === mcId ? 'is-active' : ''}`}
+                onClick={() => setMultiCenter(mcId)}
+              >
+                {lbl}
+              </button>
+            ))}
           </div>
         </div>
       </section>
@@ -912,10 +1066,11 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
             <h1 className="monograph-title">{strings.vseprTitle}</h1>
           </div>
 
-          <section className="monograph-section">
-            <h2 className="section-heading">
-              {locale === 'vi' ? 'Lắp ráp phân tử trực tiếp' : 'Build Molecule Live'}
-            </h2>
+          {!activeMultiModel && (
+            <section className="monograph-section">
+              <h2 className="section-heading">
+                {locale === 'vi' ? 'Lắp ráp phân tử trực tiếp' : 'Build Molecule Live'}
+              </h2>
 
             <div className="builder-list">
               <div className="builder-row">
@@ -1011,62 +1166,104 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
               </div>
             </div>
           </section>
+          )}
 
           <section className="monograph-section">
-            <div className="compact-stats">
-              <div className="compact-stat">
-                <span className="compact-stat-key">{strings.hybridization}</span>
-                <span className="compact-stat-val">{solved.hybrid}</span>
-              </div>
-              <div className="compact-stat">
-                <span className="compact-stat-key">{strings.bondAngle}</span>
-                <span className="compact-stat-val">{solved.angleDeg.toFixed(1)}°</span>
-              </div>
-              <div className="compact-stat">
-                <span className="compact-stat-key">SN</span>
-                <span className="compact-stat-val">{solved.sn}</span>
-              </div>
-            </div>
-
-            <div className="telemetry-list" role="table">
-              <div className="telemetry-row" role="row">
-                <span className="telemetry-label">{strings.molecularGeometry}</span>
-                <span className="stage-indicator">{solved.molecularGeo[locale]}</span>
-              </div>
-              <div className="telemetry-row" role="row">
-                <span className="telemetry-label">{strings.electronGeometry}</span>
-                <span className="telemetry-note">{solved.electronGeo[locale]}</span>
-              </div>
-              <div className="telemetry-row" role="row">
-                <span className="telemetry-label">{strings.polarity}</span>
-                <span className="telemetry-note">
-                  {solved.polar ? strings.polar : strings.nonpolar}
-                </span>
-              </div>
-            </div>
-
-            {effectiveShowHybrids && (
-              <div className="cage-callout" role="note" style={{ marginTop: '10px' }}>
-                <div className="cage-callout-head">
-                  <strong className="mono-figure">{hybridSpec.label}</strong>
-                  <span className="provenance-tag">
-                    {hybridSpec.isDistortedSchematic
-                      ? locale === 'vi'
-                        ? 'Minh hoạ trục biến dạng'
-                        : 'Schematic distorted axes'
-                      : locale === 'vi'
-                        ? 'Pha hàm sóng (+) / (−)'
-                        : 'Wavefunction phase (+) / (−)'}
-                  </span>
+            {activeMultiModel ? (
+              <>
+                <div className="compact-stats">
+                  <div className="compact-stat">
+                    <span className="compact-stat-key">{strings.hybridization}</span>
+                    <span className="compact-stat-val">{activeMultiModel.hybridLabel}</span>
+                  </div>
+                  <div className="compact-stat">
+                    <span className="compact-stat-key">{strings.bondAngle}</span>
+                    <span className="compact-stat-val">{activeMultiModel.angleText}</span>
+                  </div>
+                  <div className="compact-stat">
+                    <span className="compact-stat-key">
+                      {locale === 'vi' ? 'Công thức' : 'Formula'}
+                    </span>
+                    <span className="compact-stat-val">{activeMultiModel.formula}</span>
+                  </div>
                 </div>
-                <p className="body-copy-sm">{hybridSpec.note[locale]}</p>
-              </div>
-            )}
+                <div className="cage-callout" role="note" style={{ marginTop: '10px' }}>
+                  <div className="cage-callout-head">
+                    <strong className="mono-figure">{activeMultiModel.formula}</strong>
+                    <span className="provenance-tag">
+                      {locale === 'vi' ? 'Lai hoá đa tâm + hệ π' : 'Multi-center hybrids + π'}
+                    </span>
+                  </div>
+                  <p className="body-copy-sm">{activeMultiModel.summary[locale]}</p>
+                </div>
+                <div style={{ marginTop: '10px' }}>
+                  <button
+                    type="button"
+                    className="segment-btn"
+                    onClick={() => setMultiCenter('single')}
+                  >
+                    {locale === 'vi' ? 'Quay lại lắp ráp VSEPR đơn tâm' : 'Back to single-center VSEPR'}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="compact-stats">
+                  <div className="compact-stat">
+                    <span className="compact-stat-key">{strings.hybridization}</span>
+                    <span className="compact-stat-val">{solved.hybrid}</span>
+                  </div>
+                  <div className="compact-stat">
+                    <span className="compact-stat-key">{strings.bondAngle}</span>
+                    <span className="compact-stat-val">{solved.angleDeg.toFixed(1)}°</span>
+                  </div>
+                  <div className="compact-stat">
+                    <span className="compact-stat-key">SN</span>
+                    <span className="compact-stat-val">{solved.sn}</span>
+                  </div>
+                </div>
 
-            {solved.sn >= 5 && (
-              <p className="body-copy-sm" style={{ marginTop: '10px' }}>
-                {hybridSpec.note[locale]}
-              </p>
+                <div className="telemetry-list" role="table">
+                  <div className="telemetry-row" role="row">
+                    <span className="telemetry-label">{strings.molecularGeometry}</span>
+                    <span className="stage-indicator">{solved.molecularGeo[locale]}</span>
+                  </div>
+                  <div className="telemetry-row" role="row">
+                    <span className="telemetry-label">{strings.electronGeometry}</span>
+                    <span className="telemetry-note">{solved.electronGeo[locale]}</span>
+                  </div>
+                  <div className="telemetry-row" role="row">
+                    <span className="telemetry-label">{strings.polarity}</span>
+                    <span className="telemetry-note">
+                      {solved.polar ? strings.polar : strings.nonpolar}
+                    </span>
+                  </div>
+                </div>
+
+                {effectiveShowHybrids && (
+                  <div className="cage-callout" role="note" style={{ marginTop: '10px' }}>
+                    <div className="cage-callout-head">
+                      <strong className="mono-figure">{hybridSpec.label}</strong>
+                      <span className="provenance-tag">
+                        {hybridSpec.isDistortedSchematic
+                          ? locale === 'vi'
+                            ? 'Minh hoạ trục biến dạng'
+                            : 'Schematic distorted axes'
+                          : locale === 'vi'
+                            ? 'Pha hàm sóng (+) / (−)'
+                            : 'Wavefunction phase (+) / (−)'}
+                      </span>
+                    </div>
+                    <p className="body-copy-sm">{hybridSpec.note[locale]}</p>
+                  </div>
+                )}
+
+                {solved.sn >= 5 && (
+                  <p className="body-copy-sm" style={{ marginTop: '10px' }}>
+                    {hybridSpec.note[locale]}
+                  </p>
+                )}
+              </>
             )}
           </section>
         </aside>

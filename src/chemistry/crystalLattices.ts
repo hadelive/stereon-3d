@@ -252,3 +252,123 @@ export function znsPackingEfficiency(q = Math.sqrt(3 / 2) - 1): number {
 export function caf2PackingEfficiency(q = Math.sqrt(3) - 1): number {
   return ((Math.PI * Math.sqrt(3)) / 4) * ((q * q * q + 2) / Math.pow(1 + q, 3));
 }
+
+export const IDEAL_HCP_C_OVER_A = Math.sqrt(8 / 3); // 1.632993...
+
+/**
+ * Ideal HCP (Mg prototype, P6_3/mmc) hexagonal prism cell in Cartesian units (a = 1, c = sqrt(8/3)):
+ * - 12 hexagon corner atoms (6 bottom y=0, 6 top y=c): weight 1/6 each -> 2 Mg
+ * - 2 basal face-center atoms (bottom & top centers): weight 1/2 each -> 1 Mg
+ * - 3 interior mid-layer (B-layer, y=c/2) atoms: weight 1 each -> 3 Mg
+ * Total closed hexagonal prism: 17 sites, Z = 6 (primitive rhombic cell Z = 2), CN = 12, packing = 74.05%.
+ * Note: Ideal c/a = sqrt(8/3) ≈ 1.633; experimental Mg is slightly compressed at c/a ≈ 1.624.
+ */
+export function buildHcpHexPrism(): {
+  atoms: Array<{ pos: Vec3; color: number; radius: number; species: string; layer: 'A' | 'B' }>;
+  prismEdges: Array<[Vec3, Vec3]>;
+} {
+  const c = IDEAL_HCP_C_OVER_A;
+  const atoms: Array<{ pos: Vec3; color: number; radius: number; species: string; layer: 'A' | 'B' }> = [];
+  const bottomRing: Vec3[] = [];
+  const topRing: Vec3[] = [];
+
+  for (let k = 0; k < 6; k++) {
+    const ang = (k * Math.PI) / 3;
+    const x = Math.cos(ang);
+    const z = Math.sin(ang);
+    bottomRing.push([x, 0, z]);
+    topRing.push([x, c, z]);
+    atoms.push({ pos: [x, 0, z], color: 0xb45309, radius: 0.34, species: 'Mg', layer: 'A' });
+    atoms.push({ pos: [x, c, z], color: 0xb45309, radius: 0.34, species: 'Mg', layer: 'A' });
+  }
+
+  // Basal face centers (layer A)
+  atoms.push({ pos: [0, 0, 0], color: 0xb45309, radius: 0.34, species: 'Mg', layer: 'A' });
+  atoms.push({ pos: [0, c, 0], color: 0xb45309, radius: 0.34, species: 'Mg', layer: 'A' });
+
+  // 3 interior B-layer atoms sitting at centroids of alternating A-layer triangles (30°, 150°, 270°)
+  // Exact distance to every nearest A-layer atom = sqrt((1/3) + (c/2)^2) = sqrt(1/3 + 2/3) = 1.0000 a!
+  const rMid = 1 / Math.sqrt(3);
+  for (let k = 0; k < 3; k++) {
+    const ang = ((4 * k + 1) * Math.PI) / 6;
+    atoms.push({
+      pos: [rMid * Math.cos(ang), c / 2, rMid * Math.sin(ang)],
+      color: 0x0f766e,
+      radius: 0.34,
+      species: 'Mg',
+      layer: 'B'
+    });
+  }
+
+  const prismEdges: Array<[Vec3, Vec3]> = [];
+  for (let k = 0; k < 6; k++) {
+    const next = (k + 1) % 6;
+    prismEdges.push([bottomRing[k], bottomRing[next]]);
+    prismEdges.push([topRing[k], topRing[next]]);
+    prismEdges.push([bottomRing[k], topRing[k]]);
+  }
+
+  return { atoms, prismEdges };
+}
+
+/**
+ * Verifies exact periodic coordination number (CN = 12) for the ideal HCP primitive 2-atom basis:
+ * a1 = (1, 0, 0), a2 = (1/2, 0, sqrt(3)/2), a3 = (0, sqrt(8/3), 0);
+ * basis = (0,0,0) and (1/2, sqrt(8/3)/2, 1/(2*sqrt(3))).
+ */
+export function computeHcpPeriodicCN(): number {
+  const c = IDEAL_HCP_C_OVER_A;
+  const a1: Vec3 = [1, 0, 0];
+  const a2: Vec3 = [0.5, 0, Math.sqrt(3) / 2];
+  const a3: Vec3 = [0, c, 0];
+  const basis: Vec3[] = [
+    [0, 0, 0],
+    [0.5, c / 2, 1 / (2 * Math.sqrt(3))]
+  ];
+  let cn = 0;
+  for (let n1 = -1; n1 <= 1; n1++) {
+    for (let n2 = -1; n2 <= 1; n2++) {
+      for (let n3 = -1; n3 <= 1; n3++) {
+        for (const b of basis) {
+          const x = b[0] + n1 * a1[0] + n2 * a2[0] + n3 * a3[0];
+          const y = b[1] + n1 * a1[1] + n2 * a2[1] + n3 * a3[1];
+          const z = b[2] + n1 * a1[2] + n2 * a2[2] + n3 * a3[2];
+          const d = Math.hypot(x, y, z);
+          if (Math.abs(d - 1.0) < 1e-4) cn++;
+        }
+      }
+    }
+  }
+  return cn;
+}
+
+export function hcpPackingEfficiency(): number {
+  return (Math.PI * Math.sqrt(2)) / 6;
+}
+
+/**
+ * Exact fractional-coordinate vertices in [0,1]^3 for cubic Miller planes (100), (110), and (111).
+ */
+export function cubicMillerPlaneVertices(plane: '100' | '110' | '111'): Vec3[] {
+  if (plane === '100') {
+    return [
+      [1, 0, 0],
+      [1, 1, 0],
+      [1, 1, 1],
+      [1, 0, 1]
+    ];
+  }
+  if (plane === '110') {
+    return [
+      [1, 0, 0],
+      [0, 1, 0],
+      [0, 1, 1],
+      [1, 0, 1]
+    ];
+  }
+  return [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1]
+  ];
+}

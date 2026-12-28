@@ -1,28 +1,50 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { ArrowLeft, ArrowRight, Hexagon, RefreshCw, RotateCcw, Tag } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Hexagon, Loader2, RefreshCw, RotateCcw, Search, Tag } from 'lucide-react';
 import type { Locale } from '../i18n';
-import type { PathwayStepId } from '../lessonState';
+import type { PathwayRouteId, PathwayStepId } from '../lessonState';
 import {
   ADAMANTANE_STAGES,
   ADAMANTANE_TRANSITIONS,
-  getPathwayStage,
-  PathwayBondHighlight
+  computeElementFormulaDelta,
+  parseCustomSchemeInput,
+  PathwayBondHighlight,
+  PathwayStageSpec,
+  PRELOG_STAGES,
+  PRELOG_TRANSITIONS
 } from '../chemistry/adamantanePathway';
+import { findBundledMolecule } from '../chemistry/bundledMolecules';
+import { getElementStyle } from '../chemistry/elements';
+import { fetchMoleculeFromPubChem, formatLookupError, ParsedMolecule } from '../chemistry/parsers';
+import { buildCacheKey, getCachedMolecule, putCachedMolecule } from '../chemistry/moleculeCache';
 import { attachWebglContextLifecycle } from './webglLifecycle';
 
 interface PathwayStudioProps {
   locale: Locale;
   presentMode: boolean;
   drawingActive?: boolean;
+  initialRoute: PathwayRouteId;
   initialStep: PathwayStepId;
+  onRouteChange?: (route: PathwayRouteId) => void;
   onStepChange?: (step: PathwayStepId) => void;
   onSwitchToMechanisms: () => void;
   onOpenDiamondCage: () => void;
   onViewportChange?: () => void;
   overlay?: React.ReactNode;
 }
+
+interface CustomResolvedStage {
+  label: string;
+  reagentToNext?: string;
+  mol: ParsedMolecule;
+}
+
+const CUSTOM_TEMPLATES: Array<{ label: string; raw: string }> = [
+  { label: 'Cyclohexane → Benzene → Adamantane (Offline)', raw: 'cyclohexane -> benzene -> adamantane' },
+  { label: 'Benzene → Nitrobenzene → Aniline', raw: 'benzene -[HNO3/H2SO4]-> nitrobenzene -[Fe/HCl]-> aniline' },
+  { label: 'Ethanol → Acetaldehyde → Acetic acid', raw: 'ethanol -[CuO, t°]-> acetaldehyde -[O2/Mn2+]-> acetic acid' }
+];
 
 const STEP_ORDER: readonly PathwayStepId[] = ['A', 'B', 'C', 'D'];
 const UP_VEC = new THREE.Vector3(0, 1, 0);
@@ -68,24 +90,202 @@ export const PathwayStudio: React.FC<PathwayStudioProps> = ({
   locale,
   presentMode,
   drawingActive = false,
+  initialRoute,
   initialStep,
+  onRouteChange,
   onStepChange,
   onSwitchToMechanisms,
   onOpenDiamondCage,
   onViewportChange,
   overlay
 }) => {
+  const [route, setRoute] = useState<PathwayRouteId>(initialRoute);
   const [step, setStep] = useState<PathwayStepId>(initialStep);
+  const [customInput, setCustomInput] = useState<string>('cyclohexane -> benzene -> adamantane');
+  const [customStages, setCustomStages] = useState<CustomResolvedStage[]>([]);
+  const [customIdx, setCustomIdx] = useState<number>(0);
+  const [customLoading, setCustomLoading] = useState<boolean>(false);
+  const [customError, setCustomError] = useState<string | null>(null);
+  const customReqIdRef = useRef<number>(0);
   const [showCarbonNumbers, setShowCarbonNumbers] = useState<boolean>(true);
   const [resetSignal, setResetSignal] = useState<number>(0);
   const [contextLost, setContextLost] = useState<boolean>(false);
 
-  const stage = useMemo(() => getPathwayStage(step), [step]);
-  const stepIndex = STEP_ORDER.indexOf(step);
+  const curatedList: readonly PathwayStageSpec[] =
+    route === 'prelog' ? PRELOG_STAGES : ADAMANTANE_STAGES;
+  const curatedTransitions = route === 'prelog' ? PRELOG_TRANSITIONS : ADAMANTANE_TRANSITIONS;
+
+  const activeCustomStage = route === 'custom' ? customStages[customIdx] ?? null : null;
+
+  const stage: PathwayStageSpec = useMemo(() => {
+    if (route === 'custom') {
+      if (!activeCustomStage) {
+        return {
+          id: 'A',
+          title: {
+            vi: customLoading ? 'Đang tải chuỗi 3D...' : 'Chưa có cấu trúc trong chuỗi tự nhập',
+            en: customLoading ? 'Resolving 3D pathway...' : 'No resolved custom structure yet'
+          },
+          iupacName: '—',
+          formula: '—',
+          carbonCount: 0,
+          hydrogenCount: 0,
+          ccEdgeCount: 0,
+          doubleBondCount: 0,
+          cycleRank: 0,
+          atoms: [],
+          bonds: [],
+          summary: {
+            vi: 'Nhập chuỗi phân tử cách nhau bằng dấu -> rồi bấm Dựng 3D.',
+            en: 'Enter molecule names separated by -> and click Build 3D.'
+          },
+          changeSummary: {
+            vi: 'Các bước được hiển thị rời rạc theo tọa độ thực từng chất.',
+            en: 'Stages render discretely from each molecule’s own coordinates.'
+          }
+        };
+      }
+      const m = activeCustomStage.mol;
+      const n = m.atoms.length;
+      let sx = 0;
+      let sy = 0;
+      let sz = 0;
+      for (const a of m.atoms) {
+        sx += a.x;
+        sy += a.y;
+        sz += a.z;
+      }
+      const cx = n ? sx / n : 0;
+      const cy = n ? sy / n : 0;
+      const cz = n ? sz / n : 0;
+      const atoms = m.atoms.map((a, idx) => ({
+        id: `cust_${idx}`,
+        element: a.element as 'C' | 'H' | 'O' | 'Br',
+        pos: [a.x - cx, a.y - cy, a.z - cz] as [number, number, number],
+        highlighted: a.element !== 'C' && a.element !== 'H'
+      }));
+      const bonds = m.bonds
+        .filter((b) => b.from >= 0 && b.to >= 0 && b.from < n && b.to < n)
+        .map((b) => ({
+          a: b.from,
+          b: b.to,
+          order: (b.order >= 2 ? 2 : 1) as 1 | 2,
+          highlight: (atoms[b.from].highlighted || atoms[b.to].highlighted
+            ? 'formed'
+            : 'normal') as PathwayBondHighlight
+        }));
+      const cCount = m.atoms.filter((a) => a.element === 'C').length;
+      const hCount = m.atoms.filter((a) => a.element === 'H').length;
+      const ccCount = bonds.filter(
+        (b) => atoms[b.a].element === 'C' && atoms[b.b].element === 'C'
+      ).length;
+      const dblCount = m.bonds.filter((b) => b.order >= 2).length;
+      const is2dFallback = m.dimension === 2;
+      return {
+        id: STEP_ORDER[Math.min(customIdx, 3)],
+        title: {
+          vi: `Chất ${customIdx + 1}: ${m.name}${is2dFallback ? ' (2D phẳng)' : ''}`,
+          en: `Stage ${customIdx + 1}: ${m.name}${is2dFallback ? ' (2D flat fallback)' : ''}`
+        },
+        iupacName: m.name,
+        formula: m.formula,
+        carbonCount: cCount,
+        hydrogenCount: hCount,
+        ccEdgeCount: ccCount,
+        doubleBondCount: dblCount,
+        cycleRank: Math.max(0, m.bonds.length - n + 1),
+        atoms,
+        bonds,
+        summary: {
+          vi: is2dFallback
+            ? 'Cảnh báo: PubChem chỉ trả về cấu trúc 2D phẳng cho chất này (chưa có conformer 3D).'
+            : `Cấu trúc 3D thực nạp từ ${m.source === 'builtin' ? 'thư viện ngoại tuyến' : 'PubChem 3D'} (nhóm dị nguyên tố được tô sáng màu xanh ngọc).`,
+          en: is2dFallback
+            ? 'Notice: PubChem returned a flat 2D fallback layout for this compound (no 3D conformer available).'
+            : `Real 3D geometry resolved from ${m.source === 'builtin' ? 'bundled offline library' : 'PubChem 3D'} (heteroatoms highlighted in teal).`
+        },
+        changeSummary: {
+          vi: 'Sơ đồ rời rạc: chuyển bước để so sánh công thức, nhóm chức và hình học mà không nội suy giả giữa các phân tử khác nhau.',
+          en: 'Discrete transformation scheme: step through stages to compare formulas, functional groups, and geometry without artificial coordinate morphing.'
+        }
+      };
+    }
+    return curatedList.find((s) => s.id === step) ?? curatedList[0];
+  }, [route, activeCustomStage, customLoading, customIdx, curatedList, step]);
+
+  const stepIndex =
+    route === 'custom'
+      ? customIdx
+      : Math.max(
+          0,
+          curatedList.findIndex((s) => s.id === stage.id)
+        );
+  const totalStageCount = route === 'custom' ? customStages.length : curatedList.length;
 
   useEffect(() => {
-    onStepChange?.(step);
-  }, [step, onStepChange]);
+    onRouteChange?.(route);
+  }, [route, onRouteChange]);
+
+  useEffect(() => {
+    onStepChange?.(stage.id);
+  }, [stage.id, onStepChange]);
+
+  const resolveCustomScheme = async (rawStr: string) => {
+    const parsed = parseCustomSchemeInput(rawStr);
+    if (parsed.length < 2) {
+      setCustomError(
+        locale === 'vi'
+          ? 'Nhập ít nhất 2 chất cách nhau bằng dấu -> (ví dụ: benzene -> nitrobenzene -> aniline).'
+          : 'Enter at least 2 molecules separated by -> (e.g., benzene -> nitrobenzene -> aniline).'
+      );
+      return;
+    }
+    const reqId = ++customReqIdRef.current;
+    setCustomLoading(true);
+    setCustomError(null);
+    const resolved: CustomResolvedStage[] = [];
+    let currentQuery = rawStr;
+    try {
+      for (const item of parsed) {
+        if (reqId !== customReqIdRef.current) return;
+        currentQuery = item.query;
+        const bundled = findBundledMolecule(item.query, 'auto');
+        if (bundled) {
+          resolved.push({ label: item.query, reagentToNext: item.reagentToNext, mol: bundled });
+          continue;
+        }
+        const cacheKey = buildCacheKey(item.query, 'auto');
+        const cached = await getCachedMolecule(cacheKey);
+        if (reqId !== customReqIdRef.current) return;
+        if (cached) {
+          resolved.push({ label: item.query, reagentToNext: item.reagentToNext, mol: cached });
+          continue;
+        }
+        const fetched = await fetchMoleculeFromPubChem(item.query, 'auto');
+        if (reqId !== customReqIdRef.current) return;
+        await putCachedMolecule(cacheKey, fetched);
+        resolved.push({ label: item.query, reagentToNext: item.reagentToNext, mol: fetched });
+      }
+      if (reqId !== customReqIdRef.current) return;
+      setCustomStages(resolved);
+      setCustomIdx(0);
+    } catch (err) {
+      if (reqId !== customReqIdRef.current) return;
+      setCustomStages([]);
+      setCustomError(formatLookupError(err, currentQuery, locale));
+    } finally {
+      if (reqId === customReqIdRef.current) {
+        setCustomLoading(false);
+      }
+    }
+  };
+
+  // Seed default offline custom scheme immediately when switching to custom route if empty
+  useEffect(() => {
+    if (route === 'custom' && customStages.length === 0 && !customLoading) {
+      void resolveCustomScheme(customInput);
+    }
+  }, [route]);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const labelLayerRef = useRef<HTMLDivElement | null>(null);
@@ -298,26 +498,29 @@ export const PathwayStudio: React.FC<PathwayStudioProps> = ({
     disposablesRef.current.forEach((m) => m.dispose());
     disposablesRef.current = [];
 
-    const cMat = new THREE.MeshPhysicalMaterial({
-      color: 0x2c2d31,
-      roughness: 0.24,
-      clearcoat: 0.45
-    });
-    const cHighMat = new THREE.MeshPhysicalMaterial({
-      color: step === 'D' ? 0xc84324 : 0x0f766e,
-      roughness: 0.24,
-      clearcoat: 0.48
-    });
-    const hMat = new THREE.MeshPhysicalMaterial({
-      color: 0xe7e5df,
-      roughness: 0.3,
-      clearcoat: 0.3
-    });
-    const hHighMat = new THREE.MeshPhysicalMaterial({
-      color: 0x0f766e,
-      roughness: 0.26,
-      clearcoat: 0.4
-    });
+    const atomMats = new Map<string, THREE.MeshPhysicalMaterial>();
+    const getAtomMat = (el: string, highlighted?: boolean) => {
+      const key = `${el}_${highlighted ? 'hi' : 'norm'}_${stage.id}`;
+      let m = atomMats.get(key);
+      if (!m) {
+        const style = getElementStyle(el);
+        const col =
+          el === 'C' && highlighted
+            ? stage.id === 'D' || (route === 'prelog' && stage.id === 'C')
+              ? 0xc84324
+              : 0x0f766e
+            : el === 'H' && highlighted
+              ? 0x0f766e
+              : style.color;
+        m = new THREE.MeshPhysicalMaterial({
+          color: col,
+          roughness: 0.26,
+          clearcoat: 0.42
+        });
+        atomMats.set(key, m);
+      }
+      return m;
+    };
 
     const bondMats = new Map<PathwayBondHighlight, THREE.MeshPhysicalMaterial>();
     const getBondMat = (h: PathwayBondHighlight) => {
@@ -335,17 +538,10 @@ export const PathwayStudio: React.FC<PathwayStudioProps> = ({
     const vecs = stage.atoms.map((a) => new THREE.Vector3(a.pos[0], a.pos[1], a.pos[2]));
 
     stage.atoms.forEach((atom, i) => {
-      const mat =
-        atom.element === 'C'
-          ? atom.highlighted
-            ? cHighMat
-            : cMat
-          : atom.highlighted
-            ? hHighMat
-            : hMat;
-      const mesh = new THREE.Mesh(shared.sphere, mat);
+      const style = getElementStyle(atom.element);
+      const mesh = new THREE.Mesh(shared.sphere, getAtomMat(atom.element, atom.highlighted));
       mesh.position.copy(vecs[i]);
-      mesh.scale.setScalar(atom.element === 'C' ? 0.34 : 0.2);
+      mesh.scale.setScalar(atom.element === 'H' ? 0.2 : Math.min(0.42, style.radius * 0.85));
       mesh.castShadow = true;
       grp.add(mesh);
     });
@@ -372,8 +568,8 @@ export const PathwayStudio: React.FC<PathwayStudioProps> = ({
       }
     });
 
-    disposablesRef.current = [cMat, cHighMat, hMat, hHighMat, ...bondMats.values()];
-  }, [stage, step]);
+    disposablesRef.current = [...atomMats.values(), ...bondMats.values()];
+  }, [stage, route]);
 
   useEffect(() => {
     fitCameraRef.current();
@@ -384,8 +580,21 @@ export const PathwayStudio: React.FC<PathwayStudioProps> = ({
     [stage]
   );
 
-  const incomingTransition = ADAMANTANE_TRANSITIONS.find((tr) => tr.to === step) ?? null;
-  const outgoingTransition = ADAMANTANE_TRANSITIONS.find((tr) => tr.from === step) ?? null;
+  const incomingTransition =
+    route !== 'custom' ? curatedTransitions.find((tr) => tr.to === stage.id) ?? null : null;
+  const outgoingTransition =
+    route !== 'custom' ? curatedTransitions.find((tr) => tr.from === stage.id) ?? null : null;
+
+  const customIncomingDelta =
+    route === 'custom' && customIdx > 0 && customStages[customIdx - 1] && activeCustomStage
+      ? computeElementFormulaDelta(
+          customStages[customIdx - 1].mol.atoms.map((a) => a.element),
+          activeCustomStage.mol.atoms.map((a) => a.element)
+        )
+      : null;
+
+  const isFinalAdamantane =
+    (route === 'schleyer' && stage.id === 'D') || (route === 'prelog' && stage.id === 'C');
 
   return (
     <main className={`studio-layout ${presentMode ? 'is-presenting' : ''}`}>
@@ -478,41 +687,70 @@ export const PathwayStudio: React.FC<PathwayStudioProps> = ({
               className="hud-btn"
               disabled={stepIndex <= 0}
               aria-label={locale === 'vi' ? 'Bước trước' : 'Previous stage'}
-              onClick={() => setStep(STEP_ORDER[Math.max(0, stepIndex - 1)])}
+              onClick={() => {
+                if (route === 'custom') {
+                  setCustomIdx((i) => Math.max(0, i - 1));
+                } else {
+                  setStep(curatedList[Math.max(0, stepIndex - 1)].id);
+                }
+              }}
             >
               <ArrowLeft size={14} aria-hidden="true" />
               <span>{locale === 'vi' ? 'Trước' : 'Prev'}</span>
             </button>
 
-            <div className="pathway-nodes" role="group" aria-label={locale === 'vi' ? 'Chuỗi A → B → C → D' : 'Stages A to D'}>
-              {ADAMANTANE_STAGES.map((st, idx) => (
-                <React.Fragment key={st.id}>
-                  <button
-                    type="button"
-                    className={`mini-chip pathway-node-btn ${step === st.id ? 'is-active' : ''}`}
-                    aria-pressed={step === st.id}
-                    onClick={() => setStep(st.id)}
-                  >
-                    <span className="mono-figure">{st.id}</span>
-                    <span className="pathway-node-formula">{st.formula}</span>
-                  </button>
-                  {idx < ADAMANTANE_STAGES.length - 1 && (
-                    <span className="pathway-arrow-sep" aria-hidden="true">
-                      →
-                    </span>
-                  )}
-                </React.Fragment>
-              ))}
+            <div className="pathway-nodes" role="group" aria-label={locale === 'vi' ? 'Chuỗi phản ứng 3D' : '3D reaction stages'}>
+              {route === 'custom'
+                ? customStages.map((st, idx) => (
+                    <React.Fragment key={`${st.mol.name}-${idx}`}>
+                      <button
+                        type="button"
+                        className={`mini-chip pathway-node-btn ${customIdx === idx ? 'is-active' : ''}`}
+                        aria-pressed={customIdx === idx}
+                        onClick={() => setCustomIdx(idx)}
+                      >
+                        <span className="mono-figure">{idx + 1}</span>
+                        <span className="pathway-node-formula">{st.mol.name}</span>
+                      </button>
+                      {idx < customStages.length - 1 && (
+                        <span className="pathway-arrow-sep" aria-hidden="true">
+                          →
+                        </span>
+                      )}
+                    </React.Fragment>
+                  ))
+                : curatedList.map((st, idx) => (
+                    <React.Fragment key={st.id}>
+                      <button
+                        type="button"
+                        className={`mini-chip pathway-node-btn ${stage.id === st.id ? 'is-active' : ''}`}
+                        aria-pressed={stage.id === st.id}
+                        onClick={() => setStep(st.id)}
+                      >
+                        <span className="mono-figure">{st.id}</span>
+                        <span className="pathway-node-formula">{st.formula}</span>
+                      </button>
+                      {idx < curatedList.length - 1 && (
+                        <span className="pathway-arrow-sep" aria-hidden="true">
+                          →
+                        </span>
+                      )}
+                    </React.Fragment>
+                  ))}
             </div>
 
             <button
               type="button"
               className="hud-btn"
-              disabled={stepIndex >= STEP_ORDER.length - 1}
+              disabled={stepIndex >= Math.max(0, totalStageCount - 1)}
               aria-label={locale === 'vi' ? 'Bước tiếp' : 'Next stage'}
-              onClick={() =>
-                setStep(STEP_ORDER[Math.min(STEP_ORDER.length - 1, stepIndex + 1)])
-              }
+              onClick={() => {
+                if (route === 'custom') {
+                  setCustomIdx((i) => Math.min(customStages.length - 1, i + 1));
+                } else {
+                  setStep(curatedList[Math.min(curatedList.length - 1, stepIndex + 1)].id);
+                }
+              }}
             >
               <span>{locale === 'vi' ? 'Tiếp' : 'Next'}</span>
               <ArrowRight size={14} aria-hidden="true" />
@@ -525,16 +763,109 @@ export const PathwayStudio: React.FC<PathwayStudioProps> = ({
         <aside className="monograph-rail monograph-rail--lean">
           <div className="monograph-header">
             <h1 className="monograph-title">
-              {locale === 'vi'
-                ? 'Tổng hợp Adamantane (Lộ trình Schleyer)'
-                : 'Adamantane Synthesis (Schleyer Route)'}
+              {route === 'prelog'
+                ? locale === 'vi'
+                  ? 'Prelog–Seiwerth 1941 (Đề HSGQG 2016)'
+                  : 'Prelog–Seiwerth 1941 (2016 Exam Lineage)'
+                : route === 'custom'
+                  ? locale === 'vi'
+                    ? 'Tự dựng sơ đồ chuyển hoá 3D'
+                    : 'Custom 3D Pathway Builder'
+                  : locale === 'vi'
+                    ? 'Tổng hợp Adamantane (Lộ trình Schleyer)'
+                    : 'Adamantane Synthesis (Schleyer Route)'}
             </h1>
-            <p className="body-copy-sm">
-              {locale === 'vi'
-                ? 'Bài học lấy cảm hứng đề HSGQG 2016 (đề gốc dùng sơ đồ Prelog–Seiwerth; bản 3D này dùng lộ trình Schleyer 1957 4 bước gọn rõ để đối chiếu cấu trúc).'
-                : 'Olympiad-inspired pathway (the 2016 exam used Prelog–Seiwerth; this 4-stage 3D lesson uses Schleyer’s 1957 route for crisp topological contrast).'}
-            </p>
+
+            <div className="composer-chips" role="group" aria-label="Pathway route" style={{ marginTop: '8px' }}>
+              {(
+                [
+                  ['schleyer', locale === 'vi' ? 'Schleyer (4 bước)' : 'Schleyer (4-step)'],
+                  ['prelog', locale === 'vi' ? 'Prelog–Seiwerth (2016)' : 'Prelog–Seiwerth (2016)'],
+                  ['custom', locale === 'vi' ? 'Tự nhập sơ đồ' : 'Custom Scheme']
+                ] as Array<[PathwayRouteId, string]>
+              ).map(([rId, lbl]) => (
+                <button
+                  key={rId}
+                  type="button"
+                  className={`mini-chip ${route === rId ? 'is-active' : ''}`}
+                  aria-pressed={route === rId}
+                  onClick={() => {
+                    setRoute(rId);
+                    setStep('A');
+                  }}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
           </div>
+
+          {route === 'custom' && (
+            <section className="monograph-section">
+              <h2 className="section-heading">
+                {locale === 'vi' ? 'Nhập chuỗi chất A → B → C' : 'Enter Sequence A → B → C'}
+              </h2>
+              <form
+                className="custom-scheme-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void resolveCustomScheme(customInput);
+                }}
+              >
+                <label className="sr-only" htmlFor="custom-pathway-input">
+                  {locale === 'vi' ? 'Chuỗi phản ứng 3D' : 'Custom 3D pathway sequence'}
+                </label>
+                <input
+                  id="custom-pathway-input"
+                  type="text"
+                  className="explorer-input"
+                  value={customInput}
+                  onChange={(e) => setCustomInput(e.target.value)}
+                  placeholder={'benzene -> nitrobenzene -> aniline'}
+                />
+                <button type="submit" className="btn-vermilion" disabled={customLoading}>
+                  {customLoading ? (
+                    <Loader2 size={14} className="spin-icon" aria-hidden="true" />
+                  ) : (
+                    <Search size={14} aria-hidden="true" />
+                  )}
+                  <span>{locale === 'vi' ? 'Dựng 3D' : 'Build 3D'}</span>
+                </button>
+              </form>
+              <div className="composer-chips" style={{ marginTop: '8px' }}>
+                {CUSTOM_TEMPLATES.map((tpl) => (
+                  <button
+                    key={tpl.label}
+                    type="button"
+                    className="mini-chip"
+                    onClick={() => {
+                      setCustomInput(tpl.raw);
+                      void resolveCustomScheme(tpl.raw);
+                    }}
+                  >
+                    {tpl.label}
+                  </button>
+                ))}
+              </div>
+              {customError && <p className="error-inline" style={{ marginTop: '8px' }}>{customError}</p>}
+              {customIncomingDelta && (
+                <div className="cage-callout" role="note" style={{ marginTop: '8px' }}>
+                  <div className="cage-callout-head">
+                    <strong className="mono-figure">
+                      {customStages[customIdx - 1]?.mol.formula} → {activeCustomStage?.mol.formula}
+                    </strong>
+                    <span className="provenance-tag mono-figure">{customIncomingDelta}</span>
+                  </div>
+                  {customStages[customIdx - 1]?.reagentToNext && (
+                    <p className="body-copy-sm">
+                      {locale === 'vi' ? 'Tác nhân: ' : 'Reagent: '}
+                      <strong>{customStages[customIdx - 1]?.reagentToNext}</strong>
+                    </p>
+                  )}
+                </div>
+              )}
+            </section>
+          )}
 
           <section className="monograph-section">
             <h2 className="section-heading">
@@ -554,7 +885,15 @@ export const PathwayStudio: React.FC<PathwayStudioProps> = ({
                 <span className="stat-value mono-figure">{stage.ccEdgeCount}</span>
               </div>
               <div className="stat-box">
-                <span className="stat-label">{locale === 'vi' ? 'Nối đôi C=C' : 'C=C double bonds'}</span>
+                <span className="stat-label">
+                  {route === 'prelog'
+                    ? locale === 'vi'
+                      ? 'Nối đôi (C=O)'
+                      : 'Double bonds (C=O)'
+                    : locale === 'vi'
+                      ? 'Liên kết đôi'
+                      : 'Double bonds'}
+                </span>
                 <span className="stat-value mono-figure">{stage.doubleBondCount}</span>
               </div>
             </div>
@@ -608,7 +947,7 @@ export const PathwayStudio: React.FC<PathwayStudioProps> = ({
               </div>
             )}
 
-            {step === 'D' && (
+            {isFinalAdamantane && (
               <div style={{ marginTop: '12px' }}>
                 <button type="button" className="btn-vermilion" onClick={onOpenDiamondCage}>
                   <Hexagon size={14} aria-hidden="true" />

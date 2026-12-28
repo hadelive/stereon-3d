@@ -26,7 +26,7 @@ import {
   parseMultiFrameXyzTrajectory,
   SAMPLE_HCN_HNC_XYZ
 } from './chemistry/ircTrajectory';
-import { MAX_STRUCTURE_FILE_BYTES } from './chemistry/parsers';
+import { MAX_STRUCTURE_FILE_BYTES, ParsedMolecule } from './chemistry/parsers';
 import { dihedralDeg } from './chemistry/math';
 import { ReactionMechanism } from './chemistry/types';
 import { CameraPreset, MoleculeViewer3D, Sn2DragBinding } from './components/MoleculeViewer3D';
@@ -46,7 +46,9 @@ import {
   CrystalFieldUrlState,
   FccVoidMode,
   LessonId,
+  MillerPlaneId,
   parseLessonStateFromSearch,
+  PathwayRouteId,
   PathwayStepId,
   serializeLessonStateToSearch,
   StudioMode
@@ -64,6 +66,7 @@ const MoleculeExplorer = lazy(() =>
 const ChiralityLab = lazy(() => import('./components/ChiralityLab'));
 const CrystalFieldLab = lazy(() => import('./components/CrystalFieldLab'));
 const PathwayStudio = lazy(() => import('./components/PathwayStudio'));
+const SelfCheckPanel = lazy(() => import('./components/SelfCheckPanel'));
 
 const DEFAULT_IRC_MECHANISM = parseMultiFrameXyzTrajectory(
   SAMPLE_HCN_HNC_XYZ,
@@ -112,10 +115,12 @@ export const App: React.FC = () => {
     crystalId: CrystalId;
     showAdamantane: boolean;
     voids: FccVoidMode;
+    miller: MillerPlaneId;
   }>({
     crystalId: initial.crystal,
     showAdamantane: initial.cage,
-    voids: initial.voids
+    voids: initial.voids,
+    miller: initial.miller
   });
   const [exploreShareState, setExploreShareState] = useState<{
     cid: number | null;
@@ -127,7 +132,9 @@ export const App: React.FC = () => {
     isLocalFile: false
   });
   const [chiralityState, setChiralityState] = useState<ChiralityUrlState>(initial.chirality);
+  const [customChiralityMol, setCustomChiralityMol] = useState<ParsedMolecule | null>(null);
   const [fieldState, setFieldState] = useState<CrystalFieldUrlState>(initial.field);
+  const [pathwayRoute, setPathwayRoute] = useState<PathwayRouteId>(initial.pathwayRoute);
   const [pathwayStep, setPathwayStep] = useState<PathwayStepId>(initial.pathwayStep);
   const [crystalNavNonce, setCrystalNavNonce] = useState<number>(0);
   const [shareToast, setShareToast] = useState<{ text: string; copied: boolean } | null>(null);
@@ -248,10 +255,12 @@ export const App: React.FC = () => {
         crystal: crystalState.crystalId,
         cage: crystalState.showAdamantane,
         voids: crystalState.voids,
+        miller: crystalState.miller,
         exploreCid: exploreShareState.cid,
         exploreBundled: exploreShareState.bundled,
         chirality: chiralityState,
         field: fieldState,
+        pathwayRoute,
         pathwayStep
       }),
     [
@@ -273,6 +282,7 @@ export const App: React.FC = () => {
       exploreShareState,
       chiralityState,
       fieldState,
+      pathwayRoute,
       pathwayStep
     ]
   );
@@ -290,7 +300,9 @@ export const App: React.FC = () => {
 
   const isLocalUnshareable =
     (studioMode === 'reactions' && lesson === null && isIrcMode && ircIsLocalUpload) ||
-    (studioMode === 'explore' && lesson === null && exploreShareState.isLocalFile);
+    (studioMode === 'reactions' && lesson === 'pathway' && pathwayRoute === 'custom') ||
+    (studioMode === 'explore' && lesson === null && exploreShareState.isLocalFile) ||
+    (studioMode === 'explore' && lesson === 'chirality' && customChiralityMol !== null);
 
   const handleCopyLessonLink = async () => {
     window.clearTimeout(shareTimerRef.current);
@@ -1195,6 +1207,12 @@ export const App: React.FC = () => {
                   t={t}
                   showOrbitals={!isIrcMode && showOrbitals}
                 />
+
+                {!isIrcMode && (
+                  <Suspense fallback={null}>
+                    <SelfCheckPanel topic="reactions" locale={locale} />
+                  </Suspense>
+                )}
               </aside>
             )}
           </main>
@@ -1212,14 +1230,17 @@ export const App: React.FC = () => {
               locale={locale}
               presentMode={presentMode}
               drawingActive={drawMode}
+              initialRoute={pathwayRoute}
               initialStep={pathwayStep}
+              onRouteChange={setPathwayRoute}
               onStepChange={setPathwayStep}
               onSwitchToMechanisms={() => navigateToStudio('reactions', null)}
               onOpenDiamondCage={() => {
                 setCrystalState({
                   crystalId: 'diamond',
                   showAdamantane: true,
-                  voids: 'none'
+                  voids: 'none',
+                  miller: 'none'
                 });
                 setCrystalNavNonce((n) => n + 1);
                 navigateToStudio('crystals', null);
@@ -1266,6 +1287,7 @@ export const App: React.FC = () => {
               initialCrystal={crystalState.crystalId}
               initialCage={crystalState.showAdamantane}
               initialVoids={crystalState.voids}
+              initialMiller={crystalState.miller}
               onStateChange={setCrystalState}
               onViewportChange={() => clearStaleInk(true)}
               overlay={annotationLayer}
@@ -1280,7 +1302,14 @@ export const App: React.FC = () => {
               initialCid={exploreShareState.cid}
               initialBundled={exploreShareState.bundled}
               onShareStateChange={setExploreShareState}
-              onSwitchToChirality={() => navigateToStudio('explore', 'chirality')}
+              onSwitchToChirality={() => {
+                setCustomChiralityMol(null);
+                navigateToStudio('explore', 'chirality');
+              }}
+              onInspectMoleculeChirality={(mol) => {
+                setCustomChiralityMol(mol);
+                navigateToStudio('explore', 'chirality');
+              }}
               onOpenTrajectory={(text, title) => loadIrcTrajectoryText(text, title, true)}
               onViewportChange={() => clearStaleInk(true)}
               overlay={annotationLayer}
@@ -1293,6 +1322,8 @@ export const App: React.FC = () => {
               presentMode={presentMode}
               drawingActive={drawMode}
               initialState={chiralityState}
+              customMolecule={customChiralityMol}
+              onClearCustomMolecule={() => setCustomChiralityMol(null)}
               onStateChange={setChiralityState}
               onSwitchToExplorer={() => navigateToStudio('explore', null)}
               onOpenSn2Lesson={() => {

@@ -3,18 +3,23 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { Box, Grid2x2, Hexagon, Layers, RefreshCw, RotateCcw } from 'lucide-react';
 import { Locale, UiStrings } from '../i18n';
-import type { CrystalId, FccVoidMode } from '../lessonState';
+import type { CrystalId, FccVoidMode, MillerPlaneId } from '../lessonState';
 import { buildDiamondGraph, extractAdamantaneCage } from '../chemistry/diamond';
 import {
   bccPackingEfficiency,
   buildBccCell,
   buildCaF2Cell,
+  buildHcpHexPrism,
   buildZnSCell,
   caf2PackingEfficiency,
+  cubicMillerPlaneVertices,
   fccOctahedralVoidMarkers,
   fccTetrahedralVoidMarkers,
+  hcpPackingEfficiency,
+  IDEAL_HCP_C_OVER_A,
   znsPackingEfficiency
 } from '../chemistry/crystalLattices';
+import { SelfCheckPanel } from './SelfCheckPanel';
 import { attachWebglContextLifecycle } from './webglLifecycle';
 
 export type { CrystalId };
@@ -329,6 +334,35 @@ const CRYSTALS: CrystalDef[] = [
       en: 'In fluorite (CaF₂), F⁻ ions occupy all 8 tetrahedral holes of the Ca²⁺ FCC lattice, producing 32 Ca–F bonds per cell and 8 : 4 coordination.'
     },
     buildUnitCell: buildCaF2Cell
+  },
+  {
+    id: 'hcp',
+    formula: { vi: 'Mg (HCP)', en: 'Mg (HCP)' },
+    spaceGroup: 'P6₃/mmc',
+    cn: { vi: '12 (ABAB)', en: '12 (ABAB)' },
+    zCount: '6 (hex) / 2 (prim)',
+    nearestNeighborExpr: 'a (c/a = √(8/3) ≈ 1.633)',
+    packingText: {
+      vi: `π√2 / 6 = ${(hcpPackingEfficiency() * 100).toFixed(2)}% (xếp chặt lục phương lý tưởng; Mg thực đo c/a ≈ 1.624)`,
+      en: `π√2 / 6 = ${(hcpPackingEfficiency() * 100).toFixed(2)}% (ideal HCP c/a = 1.633; measured Mg c/a ≈ 1.624)`
+    },
+    sharingBreakdown: {
+      vi: [
+        { label: '12 đỉnh lục giác (lớp A trên/dưới)', calc: '12 × 1/6', total: '2 Mg' },
+        { label: '2 tâm đáy lục giác (lớp A)', calc: '2 × 1/2', total: '1 Mg' },
+        { label: '3 nguyên tử lớp giữa B hoàn toàn bên trong', calc: '3 × 1', total: '3 Mg' }
+      ],
+      en: [
+        { label: '12 hexagonal prism corners (A layers)', calc: '12 × 1/6', total: '2 Mg' },
+        { label: '2 basal face centers (A layers)', calc: '2 × 1/2', total: '1 Mg' },
+        { label: '3 interior mid-plane B-layer atoms', calc: '3 × 1', total: '3 Mg' }
+      ]
+    },
+    note: {
+      vi: 'Mạng xếp chặt lục phương ABAB đạt cùng độ đặc khít 74.05% và số phối trí CN = 12 như FCC nhưng khác chu kỳ lớp (ABAB thay vì ABCABC). Ô cơ sở nguyên thủy chứa Z = 2; ô lăng trụ lục giác hiển thị chứa Z = 6.',
+      en: 'Hexagonal close packing (ABAB) matches FCC at 74.05% packing efficiency and CN = 12, differing in layer repeat (ABAB vs ABCABC). Primitive cell Z = 2; displayed hexagonal prism Z = 6.'
+    },
+    buildUnitCell: () => ({ atoms: [], bonds: [] })
   }
 ];
 
@@ -357,10 +391,12 @@ interface CrystalStudioProps {
   initialCrystal?: CrystalId;
   initialCage?: boolean;
   initialVoids?: FccVoidMode;
+  initialMiller?: MillerPlaneId;
   onStateChange?: (state: {
     crystalId: CrystalId;
     showAdamantane: boolean;
     voids: FccVoidMode;
+    miller: MillerPlaneId;
   }) => void;
   onViewportChange?: () => void;
   overlay?: React.ReactNode;
@@ -374,6 +410,7 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
   initialCrystal = 'nacl',
   initialCage = false,
   initialVoids = 'none',
+  initialMiller = 'none',
   onStateChange,
   onViewportChange,
   overlay
@@ -388,6 +425,9 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
   const [voidsMode, setVoidsMode] = useState<FccVoidMode>(
     initialCrystal === 'fcc' ? initialVoids : 'none'
   );
+  const [millerPlane, setMillerPlane] = useState<MillerPlaneId>(
+    initialCrystal !== 'hcp' ? initialMiller : 'none'
+  );
   const savedLatticeRef = useRef<{ explode: number; slice: number; supercell: boolean }>({
     explode: 0,
     slice: 1,
@@ -395,13 +435,19 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
   });
   const cageActive = crystalId === 'diamond' && showAdamantane;
   const activeVoids: FccVoidMode = crystalId === 'fcc' ? voidsMode : 'none';
-  const effectiveSupercell = cageActive ? false : supercell;
+  const activeMiller: MillerPlaneId = crystalId !== 'hcp' ? millerPlane : 'none';
+  const effectiveSupercell = cageActive || crystalId === 'hcp' ? false : supercell;
   const effectiveExplode = cageActive ? 0 : explode;
   const effectiveSlice = cageActive ? 1 : slice;
 
   useEffect(() => {
-    onStateChange?.({ crystalId, showAdamantane: cageActive, voids: activeVoids });
-  }, [crystalId, cageActive, activeVoids, onStateChange]);
+    onStateChange?.({
+      crystalId,
+      showAdamantane: cageActive,
+      voids: activeVoids,
+      miller: activeMiller
+    });
+  }, [crystalId, cageActive, activeVoids, activeMiller, onStateChange]);
   const [showBox, setShowBox] = useState<boolean>(true);
   const [autoRotate, setAutoRotate] = useState<boolean>(false);
   const [resetSignal, setResetSignal] = useState<number>(0);
@@ -596,6 +642,55 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
     const repeats = effectiveSupercell ? [0, 1] : [0];
     const centerOffset = effectiveSupercell ? cellSize : cellSize * 0.5;
     const up = new THREE.Vector3(0, 1, 0);
+
+    // Dedicated HCP hexagonal prism renderer (ABAB stacking, ideal c/a = sqrt(8/3))
+    if (crystal.id === 'hcp') {
+      const hcp = buildHcpHexPrism();
+      const scale = 2.05;
+      const halfC = (IDEAL_HCP_C_OVER_A * scale) / 2;
+      const explodeScale = 1 + effectiveExplode * 0.45;
+      const matA = new THREE.MeshPhysicalMaterial({ color: 0xb45309, roughness: 0.25, clearcoat: 0.48 });
+      const matB = new THREE.MeshPhysicalMaterial({ color: 0x0f766e, roughness: 0.25, clearcoat: 0.48 });
+      let minAtomY = -2.2;
+      for (const atom of hcp.atoms) {
+        const yFrac = atom.pos[1] / IDEAL_HCP_C_OVER_A;
+        if (yFrac > effectiveSlice + 0.01) continue;
+        const wx = atom.pos[0] * scale * explodeScale;
+        const wy = (atom.pos[1] * scale - halfC) * explodeScale;
+        const wz = atom.pos[2] * scale * explodeScale;
+        minAtomY = Math.min(minAtomY, wy - atom.radius);
+        const m = new THREE.Mesh(shared.sphere, atom.layer === 'A' ? matA : matB);
+        m.position.set(wx, wy, wz);
+        m.scale.setScalar(atom.radius * 1.05);
+        m.castShadow = true;
+        grp.add(m);
+      }
+      if (showBox) {
+        const edgePts: number[] = [];
+        for (const [p1, p2] of hcp.prismEdges) {
+          edgePts.push(
+            p1[0] * scale * explodeScale,
+            (p1[1] * scale - halfC) * explodeScale,
+            p1[2] * scale * explodeScale,
+            p2[0] * scale * explodeScale,
+            (p2[1] * scale - halfC) * explodeScale,
+            p2[2] * scale * explodeScale
+          );
+        }
+        const edgeGeo = new THREE.BufferGeometry();
+        edgeGeo.setAttribute('position', new THREE.Float32BufferAttribute(edgePts, 3));
+        const edgeMat = new THREE.LineBasicMaterial({
+          color: 0x78736a,
+          transparent: true,
+          opacity: 0.65
+        });
+        grp.add(new THREE.LineSegments(edgeGeo, edgeMat));
+      }
+      if (floorGroupRef.current) {
+        floorGroupRef.current.position.y = Math.min(-2.8, minAtomY - 0.85);
+      }
+      return;
+    }
 
     const seen = new Map<
       string,
@@ -811,16 +906,57 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
         tetMat.dispose();
       }
     }
-  }, [crystal.id, unitData, effectiveExplode, effectiveSlice, effectiveSupercell, showBox, cageActive, activeVoids]);
+
+    // Render translucent Miller crystallographic plane (100), (110), or (111) inside unit cell
+    if (activeMiller !== 'none') {
+      const vertsFrac = cubicMillerPlaneVertices(activeMiller);
+      const sc = 1 + effectiveExplode * 0.65;
+      const yMax = effectiveSupercell ? 2 : 1;
+      const pts3 = vertsFrac.map((v) => {
+        const yFrac = v[1] / yMax;
+        const layerLift = effectiveExplode * (yFrac - 0.5) * 1.4;
+        return new THREE.Vector3(
+          (v[0] * cellSize - centerOffset) * sc,
+          (v[1] * cellSize - centerOffset) * sc + layerLift,
+          (v[2] * cellSize - centerOffset) * sc
+        );
+      });
+      const triVerts: number[] = [];
+      for (let i = 1; i < pts3.length - 1; i++) {
+        triVerts.push(
+          pts3[0].x, pts3[0].y, pts3[0].z,
+          pts3[i].x, pts3[i].y, pts3[i].z,
+          pts3[i + 1].x, pts3[i + 1].y, pts3[i + 1].z
+        );
+      }
+      const planeGeo = new THREE.BufferGeometry();
+      planeGeo.setAttribute('position', new THREE.Float32BufferAttribute(triVerts, 3));
+      planeGeo.computeVertexNormals();
+      const planeMat = new THREE.MeshBasicMaterial({
+        color: 0xc84324,
+        transparent: true,
+        opacity: 0.22,
+        side: THREE.DoubleSide,
+        depthWrite: false
+      });
+      grp.add(new THREE.Mesh(planeGeo, planeMat));
+
+      const loopPts = [...pts3, pts3[0]];
+      const borderGeo = new THREE.BufferGeometry().setFromPoints(loopPts);
+      const borderMat = new THREE.LineBasicMaterial({ color: 0xc84324 });
+      grp.add(new THREE.Line(borderGeo, borderMat));
+    }
+  }, [crystal.id, unitData, effectiveExplode, effectiveSlice, effectiveSupercell, showBox, cageActive, activeVoids, activeMiller]);
 
   const crystalLabels: Record<CrystalId, string> = {
     nacl: strings.crystalNacl,
     cscl: strings.crystalCscl,
     diamond: strings.crystalDiamond,
     fcc: strings.crystalFcc,
-    bcc: locale === 'vi' ? 'α-Fe (BCC)' : 'α-Fe (BCC)',
-    zns: locale === 'vi' ? 'ZnS (Sphalerite)' : 'ZnS (Sphalerite)',
-    caf2: locale === 'vi' ? 'CaF₂ (Fluorite)' : 'CaF₂ (Fluorite)'
+    bcc: 'α-Fe (BCC)',
+    zns: 'ZnS (Sphalerite)',
+    caf2: 'CaF₂ (Fluorite)',
+    hcp: 'Mg (HCP)'
   };
 
   return (
@@ -910,7 +1046,7 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
               type="button"
               className={`hud-btn ${effectiveSupercell ? 'is-active' : ''}`}
               aria-pressed={effectiveSupercell}
-              disabled={cageActive}
+              disabled={cageActive || crystal.id === 'hcp'}
               onClick={() => setSupercell((v) => !v)}
             >
               <Grid2x2 size={14} aria-hidden="true" />
@@ -1010,6 +1146,34 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
           <section className="monograph-section">
             <h2 className="section-heading">{crystalLabels[crystal.id]}</h2>
             <p className="body-copy">{crystal.note[locale]}</p>
+            {crystal.id !== 'hcp' && (
+              <div className="composer-row" style={{ marginTop: '10px' }}>
+                <span className="composer-label">
+                  {locale === 'vi' ? 'Mặt Miller' : 'Miller plane'}
+                </span>
+                <div className="composer-chips" role="group" aria-label="Miller planes">
+                  {(
+                    [
+                      ['none', locale === 'vi' ? 'Tắt' : 'Off'],
+                      ['100', '(100)'],
+                      ['110', '(110)'],
+                      ['111', '(111)']
+                    ] as Array<[MillerPlaneId, string]>
+                  ).map(([id, lbl]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      className={`mini-chip ${activeMiller === id ? 'is-active' : ''}`}
+                      aria-pressed={activeMiller === id}
+                      onClick={() => setMillerPlane(id)}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {crystal.id === 'fcc' && (
               <div className="composer-row" style={{ marginTop: '10px' }}>
                 <span className="composer-label">
@@ -1104,6 +1268,8 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
               </div>
             </div>
           </section>
+
+          <SelfCheckPanel topic="crystals" locale={locale} />
         </aside>
       )}
     </main>

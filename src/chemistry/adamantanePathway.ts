@@ -6,7 +6,7 @@ import type { Vec3 } from './types';
 
 export interface PathwayAtom {
   id: string;
-  element: 'C' | 'H';
+  element: 'C' | 'H' | 'O' | 'Br';
   pos: Vec3;
   carbonNum?: number;
   highlighted?: boolean;
@@ -559,4 +559,383 @@ export const ADAMANTANE_TRANSITIONS: readonly PathwayTransitionSpec[] = [
 
 export function getPathwayStage(step: PathwayStepId): PathwayStageSpec {
   return ADAMANTANE_STAGES.find((s) => s.id === step) ?? ADAMANTANE_STAGES[0];
+}
+
+/**
+ * Builds the verified final three stages of the Prelog–Seiwerth (1941) adamantane synthesis
+ * (classical lineage referenced in 2016 HSGQG Day 2 Q.I; unclear intermediate exam scan text is omitted):
+ * A: Adamantane-1,3-dicarboxylic acid (C12H16O4)
+ * B: 1,3-Dibromoadamantane (C10H14Br2) via Hunsdiecker bromodecarboxylation (Ag2O, Br2)
+ * C: Adamantane (C10H16) via hydrogenolysis (H2, Raney Ni / NaOH)
+ */
+function buildPrelogSeiwerthStages(): readonly PathwayStageSpec[] {
+  const graph = buildDiamondGraph();
+  const cage = extractAdamantaneCage(graph);
+  const scale = (4 * 1.54) / Math.sqrt(3);
+
+  const indexMap = new Map<number, number>();
+  const baseCarbons: Vec3[] = [];
+  const bridgeheadIndices: number[] = [];
+
+  cage.carbonIndices.forEach((siteIdx, i) => {
+    indexMap.set(siteIdx, i);
+    const frac = graph.sites[siteIdx].frac;
+    baseCarbons.push([(frac[0] - 0.5) * scale, (frac[1] - 0.5) * scale, (frac[2] - 0.5) * scale]);
+    if (graph.sites[siteIdx].kind === 'interior') {
+      bridgeheadIndices.push(i);
+    }
+  });
+
+  const baseEdges: Array<[number, number]> = cage.bonds.map(([i, j]) => [
+    indexMap.get(i)!,
+    indexMap.get(j)!
+  ]);
+  const subBridgeheads = new Set<number>([bridgeheadIndices[0], bridgeheadIndices[1]]);
+
+  const outwardDirForCarbon = (cIdx: number): Vec3 => {
+    const cPos = baseCarbons[cIdx];
+    let sum: Vec3 = [0, 0, 0];
+    for (const [a, b] of baseEdges) {
+      if (a === cIdx) sum = addVec3(sum, normVec3(subVec3(baseCarbons[b], cPos)));
+      else if (b === cIdx) sum = addVec3(sum, normVec3(subVec3(baseCarbons[a], cPos)));
+    }
+    return normVec3(scaleVec3(sum, -1));
+  };
+
+  // Stage A: Adamantane-1,3-dicarboxylic acid (C12H16O4)
+  const buildDiacid = (): PathwayStageSpec => {
+    const carbons: PathwayAtom[] = baseCarbons.map((pos, i) => ({
+      id: `ps_a_c${i + 1}`,
+      element: 'C',
+      pos,
+      highlighted: subBridgeheads.has(i)
+    }));
+    const bonds: PathwayBond[] = baseEdges.map(([a, b]) => ({
+      a,
+      b,
+      order: 1,
+      highlight: 'normal'
+    }));
+
+    // Add unsubstituted cage hydrogens first (14 H on the remaining 8 carbons + 2 unsubstituted bridgeheads)
+    const cageBuilt = addIdealizedHydrogens(
+      carbons.filter((_, i) => !subBridgeheads.has(i)).length ? carbons : carbons,
+      bonds,
+      'ps_a_tmp'
+    );
+    // Actually build cleanly without hydrogens on the 2 substituted bridgeheads:
+    void cageBuilt;
+    const atoms: PathwayAtom[] = [...carbons];
+    const allBonds: PathwayBond[] = [...bonds];
+    let hCount = 0;
+
+    for (let i = 0; i < baseCarbons.length; i++) {
+      if (subBridgeheads.has(i)) continue;
+      const cPos = baseCarbons[i];
+      const nbrDirs: Vec3[] = [];
+      for (const [a, b] of baseEdges) {
+        if (a === i) nbrDirs.push(normVec3(subVec3(baseCarbons[b], cPos)));
+        else if (b === i) nbrDirs.push(normVec3(subVec3(baseCarbons[a], cPos)));
+      }
+      if (nbrDirs.length === 3) {
+        const dir = outwardDirForCarbon(i);
+        const hIdx = atoms.length;
+        atoms.push({ id: `ps_a_h_${i}`, element: 'H', pos: addVec3(cPos, scaleVec3(dir, 1.09)) });
+        allBonds.push({ a: i, b: hIdx, order: 1, highlight: 'normal' });
+        hCount += 1;
+      } else if (nbrDirs.length === 2) {
+        const b = normVec3(scaleVec3(addVec3(nbrDirs[0], nbrDirs[1]), -1));
+        const n = normVec3(crossVec3(nbrDirs[0], nbrDirs[1]));
+        const cB = 1 / Math.sqrt(3);
+        const cN = Math.sqrt(2 / 3);
+        for (const sign of [1, -1]) {
+          const hDir = normVec3(addVec3(scaleVec3(b, cB), scaleVec3(n, sign * cN)));
+          const hIdx = atoms.length;
+          atoms.push({
+            id: `ps_a_h_${i}_${sign > 0 ? 0 : 1}`,
+            element: 'H',
+            pos: addVec3(cPos, scaleVec3(hDir, 1.09))
+          });
+          allBonds.push({ a: i, b: hIdx, order: 1, highlight: 'normal' });
+          hCount += 1;
+        }
+      }
+    }
+
+    // Attach two -COOH groups at the 2 selected bridgeheads
+    let gNum = 0;
+    for (const bhIdx of subBridgeheads) {
+      gNum += 1;
+      const bhPos = baseCarbons[bhIdx];
+      const axis = outwardDirForCarbon(bhIdx);
+      const ref: Vec3 = Math.abs(axis[1]) < 0.85 ? [0, 1, 0] : [1, 0, 0];
+      const u = normVec3(crossVec3(axis, ref));
+      const cCarbPos = addVec3(bhPos, scaleVec3(axis, 1.50));
+      const cCarbIdx = atoms.length;
+      atoms.push({ id: `ps_a_carb_${gNum}`, element: 'C', pos: cCarbPos, highlighted: true });
+      allBonds.push({ a: bhIdx, b: cCarbIdx, order: 1, highlight: 'order-changed' });
+
+      // C=O and C-OH at 120 deg in the (axis, u) plane
+      const dirO1 = normVec3(addVec3(scaleVec3(axis, 0.5), scaleVec3(u, Math.sqrt(3) / 2)));
+      const dirO2 = normVec3(addVec3(scaleVec3(axis, 0.5), scaleVec3(u, -Math.sqrt(3) / 2)));
+      const o1Idx = atoms.length;
+      atoms.push({
+        id: `ps_a_o1_${gNum}`,
+        element: 'O',
+        pos: addVec3(cCarbPos, scaleVec3(dirO1, 1.21)),
+        highlighted: true
+      });
+      allBonds.push({ a: cCarbIdx, b: o1Idx, order: 2, highlight: 'order-changed' });
+
+      const o2Pos = addVec3(cCarbPos, scaleVec3(dirO2, 1.34));
+      const o2Idx = atoms.length;
+      atoms.push({ id: `ps_a_o2_${gNum}`, element: 'O', pos: o2Pos, highlighted: true });
+      allBonds.push({ a: cCarbIdx, b: o2Idx, order: 1, highlight: 'order-changed' });
+
+      const ohDir = normVec3(addVec3(scaleVec3(axis, 0.85), scaleVec3(u, -0.52)));
+      const hOIdx = atoms.length;
+      atoms.push({
+        id: `ps_a_ho_${gNum}`,
+        element: 'H',
+        pos: addVec3(o2Pos, scaleVec3(ohDir, 0.96)),
+        highlighted: true
+      });
+      allBonds.push({ a: o2Idx, b: hOIdx, order: 1, highlight: 'order-changed' });
+      hCount += 1;
+    }
+
+    return {
+      id: 'A',
+      title: {
+        vi: 'Bước 1: Adamantane-1,3-dicarboxylic acid',
+        en: 'Step 1: Adamantane-1,3-dicarboxylic acid'
+      },
+      iupacName: 'tricyclo[3.3.1.1³,⁷]decane-1,3-dicarboxylic acid',
+      formula: 'C₁₂H₁₆O₄',
+      carbonCount: 12,
+      hydrogenCount: hCount,
+      ccEdgeCount: baseEdges.length + 2,
+      doubleBondCount: 2,
+      cycleRank: 3,
+      atoms: centerPositions(atoms),
+      bonds: allBonds,
+      summary: {
+        vi: 'Khung adamantan đã đóng vòng hoàn chỉnh (từ chuỗi Meerwein / bicyclo[3.3.1]nonane-2,6-dione), còn lại 2 nhóm –COOH tại hai đỉnh đầu cầu C1 và C3 cần loại bỏ.',
+        en: 'The adamantane cage is already closed (from the Meerwein ester / bicyclo[3.3.1]nonane route), leaving two bridgehead –COOH groups at C1 and C3 to remove.'
+      },
+      changeSummary: {
+        vi: 'Hai nhóm –COOH tô màu cam sẽ bị khử carboxyl brom hoá (Hunsdiecker) thành 2 nguyên tử –Br ở bước kế tiếp.',
+        en: 'Highlighted –COOH groups undergo Hunsdiecker bromodecarboxylation to C–Br bonds in the next stage.'
+      }
+    };
+  };
+
+  // Stage B: 1,3-Dibromoadamantane (C10H14Br2)
+  const buildDibromo = (): PathwayStageSpec => {
+    const atoms: PathwayAtom[] = baseCarbons.map((pos, i) => ({
+      id: `ps_b_c${i + 1}`,
+      element: 'C',
+      pos,
+      highlighted: subBridgeheads.has(i)
+    }));
+    const allBonds: PathwayBond[] = baseEdges.map(([a, b]) => ({
+      a,
+      b,
+      order: 1,
+      highlight: 'normal'
+    }));
+    let hCount = 0;
+
+    for (let i = 0; i < baseCarbons.length; i++) {
+      const cPos = baseCarbons[i];
+      if (subBridgeheads.has(i)) {
+        const dir = outwardDirForCarbon(i);
+        const brIdx = atoms.length;
+        atoms.push({
+          id: `ps_b_br_${i}`,
+          element: 'Br',
+          pos: addVec3(cPos, scaleVec3(dir, 1.94)),
+          highlighted: true
+        });
+        allBonds.push({ a: i, b: brIdx, order: 1, highlight: 'formed' });
+        continue;
+      }
+      const nbrDirs: Vec3[] = [];
+      for (const [a, b] of baseEdges) {
+        if (a === i) nbrDirs.push(normVec3(subVec3(baseCarbons[b], cPos)));
+        else if (b === i) nbrDirs.push(normVec3(subVec3(baseCarbons[a], cPos)));
+      }
+      if (nbrDirs.length === 3) {
+        const dir = outwardDirForCarbon(i);
+        const hIdx = atoms.length;
+        atoms.push({ id: `ps_b_h_${i}`, element: 'H', pos: addVec3(cPos, scaleVec3(dir, 1.09)) });
+        allBonds.push({ a: i, b: hIdx, order: 1, highlight: 'normal' });
+        hCount += 1;
+      } else if (nbrDirs.length === 2) {
+        const b = normVec3(scaleVec3(addVec3(nbrDirs[0], nbrDirs[1]), -1));
+        const n = normVec3(crossVec3(nbrDirs[0], nbrDirs[1]));
+        const cB = 1 / Math.sqrt(3);
+        const cN = Math.sqrt(2 / 3);
+        for (const sign of [1, -1]) {
+          const hDir = normVec3(addVec3(scaleVec3(b, cB), scaleVec3(n, sign * cN)));
+          const hIdx = atoms.length;
+          atoms.push({
+            id: `ps_b_h_${i}_${sign > 0 ? 0 : 1}`,
+            element: 'H',
+            pos: addVec3(cPos, scaleVec3(hDir, 1.09))
+          });
+          allBonds.push({ a: i, b: hIdx, order: 1, highlight: 'normal' });
+          hCount += 1;
+        }
+      }
+    }
+
+    return {
+      id: 'B',
+      title: {
+        vi: 'Bước 2: 1,3-Dibromoadamantane',
+        en: 'Step 2: 1,3-Dibromoadamantane'
+      },
+      iupacName: '1,3-dibromotricyclo[3.3.1.1³,⁷]decane',
+      formula: 'C₁₀H₁₄Br₂',
+      carbonCount: 10,
+      hydrogenCount: hCount,
+      ccEdgeCount: baseEdges.length,
+      doubleBondCount: 0,
+      cycleRank: 3,
+      atoms: centerPositions(atoms),
+      bonds: allBonds,
+      summary: {
+        vi: 'Phản ứng Hunsdiecker trên muối bạc (Ag₂O, Br₂) loại 2 phân tử CO₂ và gắn 2 nguyên tử Br vào đúng 2 vị trí đầu cầu C1, C3 của khung adamantan.',
+        en: 'Hunsdiecker bromodecarboxylation of the silver dicarboxylate (Ag₂O, Br₂) expels 2 CO₂ and installs bromine atoms at the C1 and C3 bridgeheads.'
+      },
+      changeSummary: {
+        vi: 'Màu xanh ngọc: 2 liên kết C–Br mới thay thế hai nhóm –COOH (loại 2 CO₂). Khung 10 C bên trong giữ nguyên hoàn toàn.',
+        en: 'Teal: two new C–Br bonds replace the bridgehead –COOH groups (−2 CO₂), leaving the 10-carbon cage intact.'
+      }
+    };
+  };
+
+  // Stage C: Adamantane (C10H16)
+  const stageD = ADAMANTANE_STAGES[3];
+  const stageC: PathwayStageSpec = {
+    ...stageD,
+    id: 'C',
+    title: {
+      vi: 'Bước 3: Adamantane (Sản phẩm cuối)',
+      en: 'Step 3: Adamantane (Final Product)'
+    },
+    summary: {
+      vi: 'Khử hydro hoá xúc tác (H₂, Raney Ni / NaOH) cắt sạch hai liên kết C–Br, trả lại hoàn hảo phân tử Adamantane C₁₀H₁₆ đối xứng T_d không sức căng.',
+      en: 'Catalytic hydrogenolysis (H₂, Raney Ni / NaOH) cleaves both bridgehead C–Br bonds to deliver strain-free Td-symmetric Adamantane (C₁₀H₁₆).'
+    },
+    changeSummary: {
+      vi: 'Hai liên kết C–Br bị khử thành C–H (+2 H, −2 Br); khung adamantan đối xứng T_d hoàn chỉnh khớp trực tiếp với mạng kim cương.',
+      en: 'Both C–Br bonds are reduced to C–H (+2 H, −2 Br), completing the diamondoid Td adamantane cage.'
+    }
+  };
+
+  return [buildDiacid(), buildDibromo(), stageC];
+}
+
+export const PRELOG_STAGES: readonly PathwayStageSpec[] = buildPrelogSeiwerthStages();
+
+export const PRELOG_TRANSITIONS: readonly PathwayTransitionSpec[] = [
+  {
+    from: 'A',
+    to: 'B',
+    reagents: { vi: '1) Ag₂O  2) Br₂ / CCl₄', en: '1) Ag₂O  2) Br₂ / CCl₄' },
+    conditions: {
+      vi: 'Khử carboxyl Hunsdiecker (Prelog & Seiwerth, 1941)',
+      en: 'Hunsdiecker bromodecarboxylation (Prelog & Seiwerth, 1941)'
+    },
+    reactionType: { vi: 'Khử carboxyl gốc tự do', en: 'Radical bromodecarboxylation' },
+    note: {
+      vi: 'Chuyển hai nhóm –COOH đầu cầu thành –Br (−2 CO₂). (Các bước đóng vòng trước đó từ este Meerwein có phần tác nhân trong bản scan đề 2016 bị mờ nên được tóm gọn sang 3 bước cuối đã kiểm chứng.)',
+      en: 'Converts both bridgehead –COOH groups to –Br (−2 CO₂). (Earlier ring-closure steps from Meerwein’s ester have unclear reagent scans in the 2016 exam copy, so this lesson focuses on the verified final three stages.)'
+    }
+  },
+  {
+    from: 'B',
+    to: 'C',
+    reagents: { vi: 'H₂, Raney Ni, NaOH', en: 'H₂, Raney Ni, NaOH' },
+    conditions: {
+      vi: 'Khử liên kết C–Br bằng xúc tác Ni hoạt hoá',
+      en: 'Catalytic debromination with Raney nickel'
+    },
+    reactionType: { vi: 'Hydro phân liên kết C–Br', en: 'Catalytic hydrogenolysis' },
+    note: {
+      vi: 'Thu được Adamantane C₁₀H₁₆ tinh khiết.',
+      en: 'Yields pure Adamantane (C₁₀H₁₆).'
+    }
+  }
+];
+
+export interface ParsedCustomSchemeStep {
+  query: string;
+  reagentToNext?: string;
+}
+
+/**
+ * Parses a user-entered reaction sequence such as:
+ * "benzene -[HNO3/H2SO4]-> nitrobenzene -[Fe/HCl]-> aniline"
+ * or "ethanol -> acetaldehyde -> acetic acid"
+ */
+export function parseCustomSchemeInput(raw: string): ParsedCustomSchemeStep[] {
+  const cleaned = raw.trim();
+  if (!cleaned) return [];
+  // Match arrows: -> , -[reagent]-> , → , ⇒
+  const tokenRegex = /\s*(?:-\[([^\]]+)\]->|->|→|⇒)\s*/g;
+  const steps: ParsedCustomSchemeStep[] = [];
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+  let pendingReagent: string | undefined;
+
+  while ((match = tokenRegex.exec(cleaned)) !== null) {
+    const part = cleaned.slice(lastIdx, match.index).trim();
+    if (part) {
+      if (steps.length > 0 && pendingReagent) {
+        steps[steps.length - 1].reagentToNext = pendingReagent;
+      }
+      steps.push({ query: part });
+      pendingReagent = match[1]?.trim() || undefined;
+    }
+    lastIdx = match.index + match[0].length;
+  }
+  const tail = cleaned.slice(lastIdx).trim();
+  if (tail) {
+    if (steps.length > 0 && pendingReagent) {
+      steps[steps.length - 1].reagentToNext = pendingReagent;
+    }
+    steps.push({ query: tail });
+  }
+  return steps.slice(0, 6);
+}
+
+/**
+ * Computes exact elemental composition delta between two molecules (e.g. "+1 N, +2 O, −1 H").
+ */
+export function computeElementFormulaDelta(
+  fromElements: string[],
+  toElements: string[]
+): string {
+  const counts = new Map<string, number>();
+  for (const el of fromElements) counts.set(el, (counts.get(el) ?? 0) - 1);
+  for (const el of toElements) counts.set(el, (counts.get(el) ?? 0) + 1);
+  const parts: string[] = [];
+  const order = ['C', 'H', 'O', 'N', 'Cl', 'Br', 'F', 'I', 'S', 'P'];
+  const keys = Array.from(counts.keys()).sort((a, b) => {
+    const ia = order.indexOf(a);
+    const ib = order.indexOf(b);
+    if (ia !== -1 && ib !== -1) return ia - ib;
+    if (ia !== -1) return -1;
+    if (ib !== -1) return 1;
+    return a.localeCompare(b);
+  });
+  for (const k of keys) {
+    const d = counts.get(k) ?? 0;
+    if (d === 0) continue;
+    parts.push(`${d > 0 ? `+${d}` : `−${Math.abs(d)}`} ${k}`);
+  }
+  return parts.length > 0 ? parts.join(', ') : 'Δ = 0 (isomer)';
 }
