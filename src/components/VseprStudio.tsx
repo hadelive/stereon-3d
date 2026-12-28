@@ -881,13 +881,20 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
   }, [activeMultiModel, effectiveShowHybrids, hybridSpec, solved.bondDirs, solved.loneDirs, doubleCount]);
 
   useEffect(() => {
-    if (resetSignal === 0) return;
-    if (cameraRef.current && controlsRef.current) {
-      cameraRef.current.position.set(2.8, 2.2, 6.2);
-      controlsRef.current.target.set(0, 0, 0);
-      controlsRef.current.update();
+    const cam = cameraRef.current;
+    const ctrl = controlsRef.current;
+    if (!cam || !ctrl) return;
+    const narrowScale = cam.aspect < 1 ? Math.min(1.38, 1 / Math.max(0.65, cam.aspect)) : 1;
+    if (multiCenter === 'benzene') {
+      cam.position.set(3.0 * narrowScale, 2.5 * narrowScale, 8.0 * narrowScale);
+    } else if (multiCenter !== 'single') {
+      cam.position.set(2.8 * narrowScale, 2.2 * narrowScale, 6.8 * narrowScale);
+    } else {
+      cam.position.set(2.8 * narrowScale, 2.2 * narrowScale, 6.2 * narrowScale);
     }
-  }, [resetSignal]);
+    ctrl.target.set(0, 0, 0);
+    ctrl.update();
+  }, [multiCenter, resetSignal]);
 
   // Strict domain-count guards using isValidVseprConfig — prevents AX3E3 or degenerate 1-ligand states!
   const canAddBond = isValidVseprConfig(totalBonds + 1, loneCount);

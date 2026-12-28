@@ -41,14 +41,16 @@ test.describe('Stereon 3D v1.0 Production E2E Suite', () => {
     await page.getByRole('button', { name: 'Hoàn tác' }).click();
     await expect(page.locator('.ruler-coord-val')).toHaveText('0%');
 
-    // Switch to blocked t-Bu: honest neutral visuals (zero forming/breaking legend or colored calipers)
+    // Switch to blocked t-Bu: honest neutral visuals AND no premature ↛ spoiler before first attempt
     await page.getByRole('button', { name: 't-Bu', exact: true }).click();
     await expect(page.locator('.ruler-coord-val')).toHaveText('0%');
+    await expect(page.locator('.float-equation')).toContainText('→ ?');
+    await expect(page.locator('.float-equation')).not.toContainText('↛');
     await expect(page.locator('.bond-key')).toHaveCount(0);
     await expect(page.locator('.dim-group--forming')).toHaveCount(0);
     await expect(page.locator('.dim-group--breaking')).toHaveCount(0);
 
-    // Drag t-Bu nucleophile to steric clash and verify automatic recoil to 100%
+    // Drag t-Bu nucleophile to steric clash and verify automatic recoil to 100% + outcome reveal
     const tbuBox = await ring.boundingBox();
     expect(tbuBox).not.toBeNull();
     const tx = tbuBox!.x + tbuBox!.width / 2;
@@ -59,11 +61,19 @@ test.describe('Stereon 3D v1.0 Production E2E Suite', () => {
     await page.mouse.up();
 
     await expect(page.locator('.stage-cue-pill--blocked')).toContainText('Bị cản trở lập thể');
+    await expect(page.locator('.float-equation')).toContainText('↛');
     await expect(page.locator('.ruler-coord-val')).toHaveText('100%');
 
-    // Presenter Mode substrate switcher
+    // Presenter Mode substrate switcher + context-matched Class Question with manual answer reveal
     await page.getByRole('button', { name: 'Bảng giảng' }).click();
     await expect(page.locator('.app-shell.is-present-shell')).toHaveCount(1);
+    await page.getByRole('button', { name: 'Câu hỏi lớp' }).click();
+    await expect(page.locator('.presenter-quiz-card')).toContainText('tert-butyl bromide');
+    await expect(page.locator('.presenter-quiz-card .self-check-rationale')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Hiện đáp án' }).click();
+    await expect(page.locator('.presenter-quiz-card .self-check-rationale')).toContainText('σ*(C–Br)');
+    await page.getByRole('button', { name: 'Đóng câu hỏi' }).click();
+
     await page.locator('.presenter-sub-switch').getByRole('button', { name: '2-Bu' }).click();
     await expect(page.locator('.float-equation')).toContainText('→');
     await page.getByRole('button', { name: 'Thoát bảng giảng' }).click();
@@ -224,13 +234,13 @@ test.describe('Stereon 3D v1.0 Production E2E Suite', () => {
       await expect(page.locator('.ruler-coord-val')).toHaveText('0%');
 
       // Switch across all 4 lazy-loaded studios while 100% offline!
-      await page.getByRole('button', { name: 'VSEPR & Lai hoá' }).click();
+      await page.getByRole('button', { name: 'Hình học & Vô cơ' }).click();
       await expect(page.locator('.stage-category')).toContainText('AX₃E');
 
       await page.getByRole('button', { name: 'Ô mạng tinh thể' }).click();
       await expect(page.locator('.stage-category')).toContainText('NaCl');
 
-      await page.getByRole('button', { name: 'Tra cứu chất' }).click();
+      await page.getByRole('button', { name: 'Phân tử & Lập thể' }).click();
       await expect(page.locator('.stage-category')).toHaveText('Ethanol');
       await page.getByRole('button', { name: 'Adamantane', exact: true }).click();
       await expect(page.locator('.float-equation')).toContainText('C₁₀H₁₆');

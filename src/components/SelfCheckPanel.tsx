@@ -1,18 +1,132 @@
-import React, { useMemo, useState } from 'react';
-import { Check, ChevronDown, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Check, ChevronDown, Eye, EyeOff, HelpCircle, X } from 'lucide-react';
 import type { Locale } from '../i18n';
 import { getQuestionsByTopic, SelfCheckTopic } from '../chemistry/selfChecks';
 
 interface SelfCheckPanelProps {
   topic: SelfCheckTopic;
   locale: Locale;
+  reactionId?: string;
+  variant?: 'rail' | 'presenter';
 }
 
-export const SelfCheckPanel: React.FC<SelfCheckPanelProps> = ({ topic, locale }) => {
-  const questions = useMemo(() => getQuestionsByTopic(topic), [topic]);
+export const SelfCheckPanel: React.FC<SelfCheckPanelProps> = ({
+  topic,
+  locale,
+  reactionId,
+  variant = 'rail'
+}) => {
+  const questions = useMemo(() => getQuestionsByTopic(topic, reactionId), [topic, reactionId]);
   const [selectedById, setSelectedById] = useState<Record<string, string>>({});
+  const [presenterOpen, setPresenterOpen] = useState<boolean>(false);
+  const [presenterRevealed, setPresenterRevealed] = useState<boolean>(false);
+
+  // Reset manual reveal whenever the teacher switches to a different reaction
+  useEffect(() => {
+    setPresenterRevealed(false);
+  }, [reactionId, topic]);
 
   if (questions.length === 0) return null;
+
+  if (variant === 'presenter') {
+    const q = questions[0];
+    const chosen = selectedById[q.id];
+
+    return (
+      <div className="presenter-quiz-dock">
+        {presenterOpen && (
+          <section
+            className="presenter-quiz-card"
+            role="dialog"
+            aria-label={locale === 'vi' ? 'Câu hỏi kiểm tra lớp học' : 'Classroom check question'}
+          >
+            <div className="presenter-quiz-head">
+              <span className="section-heading">
+                {locale === 'vi' ? 'Câu hỏi lớp học' : 'Class Check'}
+              </span>
+              <button
+                type="button"
+                className="inspector-close"
+                aria-label={locale === 'vi' ? 'Đóng câu hỏi' : 'Close question'}
+                onClick={() => setPresenterOpen(false)}
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            </div>
+
+            <p className="self-check-prompt">{q.prompt[locale]}</p>
+
+            <div className="self-check-options" role="group">
+              {q.options.map((opt) => {
+                const isPicked = chosen === opt.id;
+                const showRight = presenterRevealed && opt.id === q.correctId;
+                const showWrong = presenterRevealed && isPicked && opt.id !== q.correctId;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`self-check-opt ${isPicked && !presenterRevealed ? 'is-picked' : ''} ${showRight ? 'is-correct' : ''} ${showWrong ? 'is-wrong' : ''}`}
+                    aria-pressed={isPicked}
+                    onClick={() =>
+                      setSelectedById((prev) => ({
+                        ...prev,
+                        [q.id]: opt.id
+                      }))
+                    }
+                  >
+                    <span className="self-check-opt-text">{opt.label[locale]}</span>
+                    {showRight && <Check size={14} aria-hidden="true" />}
+                    {showWrong && <X size={14} aria-hidden="true" />}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="presenter-quiz-actions">
+              <button
+                type="button"
+                className={`hud-btn ${presenterRevealed ? 'is-active' : ''}`}
+                aria-pressed={presenterRevealed}
+                onClick={() => setPresenterRevealed((r) => !r)}
+              >
+                {presenterRevealed ? (
+                  <EyeOff size={14} aria-hidden="true" />
+                ) : (
+                  <Eye size={14} aria-hidden="true" />
+                )}
+                <span>
+                  {presenterRevealed
+                    ? locale === 'vi'
+                      ? 'Ẩn đáp án'
+                      : 'Hide answer'
+                    : locale === 'vi'
+                      ? 'Hiện đáp án'
+                      : 'Reveal answer'}
+                </span>
+              </button>
+            </div>
+
+            {presenterRevealed && (
+              <p className="body-copy-sm self-check-rationale" role="status" aria-live="polite">
+                <strong>{locale === 'vi' ? 'Giải thích: ' : 'Explanation: '}</strong>
+                {q.explanation[locale]}
+              </p>
+            )}
+          </section>
+        )}
+
+        <button
+          type="button"
+          className={`presenter-quiz-trigger ${presenterOpen ? 'is-active' : ''}`}
+          aria-expanded={presenterOpen}
+          onClick={() => setPresenterOpen((o) => !o)}
+        >
+          <HelpCircle size={14} aria-hidden="true" />
+          <span>{locale === 'vi' ? 'Câu hỏi lớp' : 'Class Question'}</span>
+        </button>
+      </div>
+    );
+  }
 
   return (
     <section className="monograph-section">
@@ -21,7 +135,7 @@ export const SelfCheckPanel: React.FC<SelfCheckPanelProps> = ({ topic, locale })
           <span>
             {locale === 'vi'
               ? `Tự kiểm tra 3D (${questions.length} câu hỏi)`
-              : `3D Self-Check (${questions.length} questions)`}
+              : `3D Self-Check (${questions.length} ${questions.length === 1 ? 'question' : 'questions'})`}
           </span>
           <ChevronDown size={14} className="details-chevron" aria-hidden="true" />
         </summary>

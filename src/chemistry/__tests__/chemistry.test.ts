@@ -88,7 +88,7 @@ import {
   PRELOG_STAGES,
   verifyEndoOrientation
 } from '../adamantanePathway';
-import { SELF_CHECK_QUESTIONS } from '../selfChecks';
+import { getQuestionsByTopic, SELF_CHECK_QUESTIONS } from '../selfChecks';
 import { BUNDLED_MOLECULES, findBundledMolecule } from '../bundledMolecules';
 import { buildCacheKey } from '../moleculeCache';
 import { parseLessonStateFromSearch, serializeLessonStateToSearch } from '../../lessonState';
@@ -1268,8 +1268,13 @@ describe('v1.1–v1.3 Olympiad Scientific & Engineering Invariants', () => {
       )
     ).toBe('−1 H, +2 O, +1 N');
 
-    // 6. Self-check questions integrity & zero EN diacritic leaks
-    expect(SELF_CHECK_QUESTIONS.length).toBe(8);
+    // 6. Self-check questions integrity, context filtering for all 6 reactions, & zero EN diacritic leaks
+    expect(SELF_CHECK_QUESTIONS.length).toBe(12);
+    for (const rxn of REACTIONS) {
+      const matched = getQuestionsByTopic('reactions', rxn.id);
+      expect(matched.length).toBe(1);
+      expect(matched[0].reactionIds).toContain(rxn.id);
+    }
     for (const q of SELF_CHECK_QUESTIONS) {
       expect(q.options.some((o) => o.id === q.correctId)).toBe(true);
       expect(/[ăâđêôơưàáạảãèéẹẻẽìíịỉĩòóọỏõùúụủũỳýỵỷỹ]/i.test(q.prompt.en)).toBe(false);

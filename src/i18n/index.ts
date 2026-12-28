@@ -5,6 +5,7 @@ export interface UiStrings {
   studioReactions: string;
   studioVsepr: string;
   studioCrystals: string;
+  studioExplore: string;
   presentMode: string;
   exitPresent: string;
   drawTool: string;
@@ -91,9 +92,10 @@ export interface UiStrings {
 export const UI_STRINGS: Record<Locale, UiStrings> = {
   vi: {
     appSubtitle: 'Phòng thí nghiệm cấu trúc & phản ứng 3D',
-    studioReactions: 'Phản ứng 3D',
-    studioVsepr: 'VSEPR & Lai hoá',
+    studioReactions: 'Phản ứng & Tổng hợp',
+    studioVsepr: 'Hình học & Vô cơ',
     studioCrystals: 'Ô mạng tinh thể',
+    studioExplore: 'Phân tử & Lập thể',
     presentMode: 'Bảng giảng',
     exitPresent: 'Thoát bảng giảng',
     drawTool: 'Bút vẽ',
@@ -178,9 +180,10 @@ export const UI_STRINGS: Record<Locale, UiStrings> = {
   },
   en: {
     appSubtitle: '3D Molecular Structure & Reaction Studio',
-    studioReactions: '3D Reactions',
-    studioVsepr: 'VSEPR & Hybridization',
-    studioCrystals: 'Crystal Unit Cells',
+    studioReactions: 'Reactions & Pathways',
+    studioVsepr: 'Geometry & Inorganic',
+    studioCrystals: 'Crystal Lattices',
+    studioExplore: 'Molecules & Chirality',
     presentMode: 'Classroom',
     exitPresent: 'Exit Classroom',
     drawTool: 'Annotate',

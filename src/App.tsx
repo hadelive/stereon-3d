@@ -101,6 +101,9 @@ export const App: React.FC = () => {
   const [hasDraggedSn2, setHasDraggedSn2] = useState<boolean>(false);
   const [sn2EndOn, setSn2EndOn] = useState<boolean>(false);
   const [blockedRecoilNotice, setBlockedRecoilNotice] = useState<boolean>(false);
+  const [tBuOutcomeRevealed, setTBuOutcomeRevealed] = useState<boolean>(
+    initial.sn2.substrate === 'tbutyl' && initial.t > 0.05
+  );
   const [showOrbitals, setShowOrbitals] = useState<boolean>(initial.orbitals);
   const [showLabels, setShowLabels] = useState<boolean>(initial.labels);
   const [showRulers, setShowRulers] = useState<boolean>(initial.rulers);
@@ -206,7 +209,17 @@ export const App: React.FC = () => {
         ? { ...baseLocalized, ...englishExtras }
         : baseLocalized;
 
-  const displayEquation = localized.equation ?? reaction.equation;
+  const isUnrevealedBlockedSn2 =
+    isSn2Active && Boolean(reaction.energy.blocked) && !tBuOutcomeRevealed;
+
+  const rawEquation = localized.equation ?? reaction.equation;
+  const displayEquation = isUnrevealedBlockedSn2
+    ? rawEquation.replace(/\s*↛.*$/, ' → ?')
+    : rawEquation;
+
+  const displayStageNames: [string, string, string] = isUnrevealedBlockedSn2
+    ? [localized.stageNames[0], '?', '?']
+    : localized.stageNames;
 
   const activeStageIndex = useMemo(() => {
     let bestIdx = 0;
@@ -374,6 +387,12 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKey);
   }, [drawMode, selectedAtomId, presentMode, studioMode, lesson]);
 
+  useEffect(() => {
+    if (isSn2Active && reaction.energy.blocked && t >= 0.32 && !tBuOutcomeRevealed) {
+      setTBuOutcomeRevealed(true);
+    }
+  }, [isSn2Active, reaction.energy.blocked, t, tBuOutcomeRevealed]);
+
   // Forward reaction playback stops cleanly at product (t = 1) rather than implying reversibility
   useEffect(() => {
     if (!playing || studioMode !== 'reactions' || lesson !== null) return;
@@ -436,6 +455,7 @@ export const App: React.FC = () => {
     setSelectedAtomId(null);
     setUndoT(null);
     setBlockedRecoilNotice(false);
+    setTBuOutcomeRevealed(false);
     setSn2EndOn(false);
     setCameraPreset('default');
     setShowVdw(id === 'sn2-walden' && sn2Recipe.substrate === 'tbutyl');
@@ -451,6 +471,7 @@ export const App: React.FC = () => {
     setSelectedAtomId(null);
     setUndoT(null);
     setBlockedRecoilNotice(false);
+    setTBuOutcomeRevealed(false);
     setT(0);
     setSn2Recipe((prev) => {
       const next = { ...prev, ...patch };
@@ -540,6 +561,9 @@ export const App: React.FC = () => {
     clearStaleInk(true);
     setPlaying(false);
     setBlockedRecoilNotice(false);
+    if (reaction.energy.blocked && nextT >= 0.32) {
+      setTBuOutcomeRevealed(true);
+    }
     setT(nextT);
   };
 
@@ -559,6 +583,7 @@ export const App: React.FC = () => {
       setHasDraggedSn2(true);
       setUndoT(outcome.previousT);
       setBlockedRecoilNotice(true);
+      setTBuOutcomeRevealed(true);
       if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
         navigator.vibrate(14);
       }
@@ -577,6 +602,9 @@ export const App: React.FC = () => {
           setBlockedRecoilNotice(false);
         },
         onProgress: (nextT) => {
+          if (reaction.energy.blocked && nextT >= 0.32) {
+            setTBuOutcomeRevealed(true);
+          }
           setT(nextT);
         },
         onFinish: handleSn2DragFinish,
@@ -652,7 +680,7 @@ export const App: React.FC = () => {
               aria-current={studioMode === 'explore' ? 'page' : undefined}
               onClick={() => navigateToStudio('explore', null)}
             >
-              {locale === 'vi' ? 'Tra cứu chất' : 'Any Molecule'}
+              {strings.studioExplore}
             </button>
           </nav>
         </div>
@@ -820,9 +848,10 @@ export const App: React.FC = () => {
                       <span className="index-num">XYZ</span>
                       <span>IRC</span>
                     </button>
+                    <span className="float-divider" aria-hidden="true" />
                     <button
                       type="button"
-                      className="float-tab"
+                      className="float-tab float-tab--pathway"
                       onClick={() => navigateToStudio('reactions', 'pathway')}
                     >
                       <span className="index-num">3D</span>
@@ -866,7 +895,7 @@ export const App: React.FC = () => {
                             {strings.tryAgainLabel}
                           </button>
                         </>
-                      ) : !hasDraggedSn2 ? (
+                      ) : !hasDraggedSn2 || isUnrevealedBlockedSn2 ? (
                         <span className="stage-cue-pill">{strings.dragNucleophileCue}</span>
                       ) : null}
                     </div>
@@ -951,6 +980,15 @@ export const App: React.FC = () => {
                     t={t}
                     onClose={() => setSelectedAtomId(null)}
                   />
+                ) : presentMode && !isIrcMode ? (
+                  <Suspense fallback={null}>
+                    <SelfCheckPanel
+                      topic="reactions"
+                      reactionId={baseReaction.id}
+                      locale={locale}
+                      variant="presenter"
+                    />
+                  </Suspense>
                 ) : (
                   <div className="canvas-whisper">{strings.canvasWhisper}</div>
                 )}
@@ -971,7 +1009,7 @@ export const App: React.FC = () => {
 
               <ReactionRuler
                 reaction={reaction}
-                stageLabels={localized.stageNames}
+                stageLabels={displayStageNames}
                 strings={strings}
                 t={t}
                 playing={playing}
@@ -1210,7 +1248,11 @@ export const App: React.FC = () => {
 
                 {!isIrcMode && (
                   <Suspense fallback={null}>
-                    <SelfCheckPanel topic="reactions" locale={locale} />
+                    <SelfCheckPanel
+                      topic="reactions"
+                      reactionId={baseReaction.id}
+                      locale={locale}
+                    />
                   </Suspense>
                 )}
               </aside>

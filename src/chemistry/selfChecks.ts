@@ -5,6 +5,7 @@ export type SelfCheckTopic = 'reactions' | 'chirality' | 'field' | 'crystals';
 export interface SelfCheckQuestion {
   id: string;
   topic: SelfCheckTopic;
+  reactionIds?: readonly string[];
   prompt: Record<Locale, string>;
   options: Array<{
     id: string;
@@ -18,6 +19,7 @@ export const SELF_CHECK_QUESTIONS: readonly SelfCheckQuestion[] = [
   {
     id: 'rxn-sn2-tbu',
     topic: 'reactions',
+    reactionIds: ['sn2-walden'],
     prompt: {
       vi: 'Khi đẩy tác nhân HO⁻ về phía mặt sau của tert-butyl bromide (t-BuBr) trong mô hình 3D, điều gì xảy ra và vì sao?',
       en: 'When pushing HO⁻ toward the backside of tert-butyl bromide (t-BuBr) in 3D, what happens and why?'
@@ -54,6 +56,7 @@ export const SELF_CHECK_QUESTIONS: readonly SelfCheckQuestion[] = [
   {
     id: 'rxn-e2-dihedral',
     topic: 'reactions',
+    reactionIds: ['e2-antiperiplanar'],
     prompt: {
       vi: 'Trong phản ứng tách E2 đồng bộ, góc nhị diện tối ưu giữa liên kết C–H bị tách và nhóm xuất C–Br là bao nhiêu?',
       en: 'In concerted E2 elimination, what is the optimal dihedral angle between the breaking C–H and C–Br bonds?'
@@ -67,6 +70,126 @@ export const SELF_CHECK_QUESTIONS: readonly SelfCheckQuestion[] = [
     explanation: {
       vi: 'Góc nhị diện 180° (anti-periplanar) đặt cặp electron liên kết σ(C–H) đồng phẳng đối xứng với thùy sau của σ*(C–Br), tối đa hoá xen phủ hình thành liên kết π.',
       en: 'An anti-periplanar 180° dihedral aligns the σ(C–H) bonding pair coplanar with the backside σ*(C–Br) lobe for optimal π-bond formation.'
+    }
+  },
+  {
+    id: 'rxn-da-endo',
+    topic: 'reactions',
+    reactionIds: ['diels-alder-endo'],
+    prompt: {
+      vi: 'Trong phản ứng Diels–Alder [4+2], vì sao hướng tiếp cận endo (nhóm –CHO nép vào dưới vòng diene) thường ưu thế về mặt động học?',
+      en: 'In the [4+2] Diels–Alder cycloaddition, why is the endo approach (–CHO tucked underneath the diene) kinetically favored?'
+    },
+    options: [
+      {
+        id: 'a',
+        label: {
+          vi: 'Tương tác orbital thứ cấp đồng pha giữa π*(C=O) với hệ π của diene làm hạ năng lượng trạng thái chuyển tiếp',
+          en: 'Constructive secondary orbital overlap between π*(C=O) and the diene π system lowers the transition-state barrier'
+        }
+      },
+      {
+        id: 'b',
+        label: {
+          vi: 'Hướng endo hoàn toàn không có cản trở không gian so với hướng exo',
+          en: 'The endo orientation has less steric crowding than the exo orientation'
+        }
+      }
+    ],
+    correctId: 'a',
+    explanation: {
+      vi: 'Về không gian, hướng endo thực ra chật hơn exo, nhưng sự xen phủ thứ cấp đồng pha giữa π* của nhóm hút electron –CHO với C2–C3 của diene giúp hạ hàng rào hoạt hoá Ea.',
+      en: 'Endo is actually more sterically crowded than exo, but constructive secondary orbital overlap between the electron-withdrawing –CHO π* orbital and diene C2–C3 lowers Ea.'
+    }
+  },
+  {
+    id: 'rxn-bd-angle',
+    topic: 'reactions',
+    reactionIds: ['carbonyl-burgi-dunitz'],
+    prompt: {
+      vi: 'Vì sao nucleophile cộng vào nhóm carbonyl C=O theo góc Bürgi–Dunitz khoảng 107° thay vì tấn công thẳng đứng 90°?',
+      en: 'Why does a nucleophile attack a carbonyl C=O along the ~107° Bürgi–Dunitz angle instead of straight down at 90°?'
+    },
+    options: [
+      {
+        id: 'a',
+        label: {
+          vi: 'Tránh lực đẩy tĩnh điện từ cặp electron giàu mật độ trên nguyên tử O và xen phủ tối ưu với thùy π*(C=O) nghiêng về phía C',
+          en: 'Avoids lone-pair repulsion from electronegative O while maximizing overlap with the carbon-weighted π*(C=O) lobe'
+        }
+      },
+      {
+        id: 'b',
+        label: {
+          vi: 'Vì liên kết C=O dài hơn liên kết đơn C–O',
+          en: 'Because the C=O double bond is longer than a C–O single bond'
+        }
+      }
+    ],
+    correctId: 'a',
+    explanation: {
+      vi: 'Quỹ đạo phản liên kết π*(C=O) nghiêng ra xa oxy và có biên độ lớn hơn trên carbon; góc ~107° vừa tránh lực đẩy từ oxy vừa dẫn mượt tới hình học tứ diện 109.5°.',
+      en: 'The π*(C=O) antibonding lobe tilts away from oxygen with larger amplitude on carbon, so ~107° minimizes O repulsion and transitions smoothly toward tetrahedral 109.5°.'
+    }
+  },
+  {
+    id: 'rxn-aldol-zt',
+    topic: 'reactions',
+    reactionIds: ['aldol-zimmerman-traxler'],
+    prompt: {
+      vi: 'Trong trạng thái chuyển tiếp vòng ghế 6 cạnh Zimmerman–Traxler có ion Li⁺ càng hoá, nhóm R của aldehyde ưu tiên vị trí nào?',
+      en: 'In the 6-membered Li⁺-chelated Zimmerman–Traxler chair transition state, which position does the aldehyde R group prefer?'
+    },
+    options: [
+      {
+        id: 'a',
+        label: {
+          vi: 'Vị trí trục (axial) để gần ion Li⁺ hơn',
+          en: 'Axial position to stay closer to Li⁺'
+        }
+      },
+      {
+        id: 'b',
+        label: {
+          vi: 'Vị trí xích đạo (equatorial) để giảm tối đa đẩy 1,3-diaxial, giúp truyền lập thể (Z)-enolate → syn',
+          en: 'Equatorial position to minimize 1,3-diaxial clash, translating (Z)-enolates into syn-aldol products'
+        }
+      }
+    ],
+    correctId: 'b',
+    explanation: {
+      vi: 'Đặt nhóm R của aldehyde ở vị trí xích đạo giảm mạnh cản trở 1,3-diaxial trong ghế 6 cạnh, nhờ đó cấu hình hình học (Z)/(E) của enolate quyết định trực tiếp đồng phân syn/anti.',
+      en: 'Placing the aldehyde substituent equatorial avoids severe 1,3-diaxial clash in the chair TS, mapping (Z)/(E) enolate geometry cleanly to syn/anti aldol diastereomers.'
+    }
+  },
+  {
+    id: 'rxn-pt-trans',
+    topic: 'reactions',
+    reactionIds: ['pt-square-planar'],
+    prompt: {
+      vi: 'Trong phản ứng thế phối tử vuông phẳng [PtCl₃(NH₃)]⁻ + NH₃ → cis-[PtCl₂(NH₃)₂], vì sao phối tử Cl⁻ bị thế lại nằm đối diện (trans) với một Cl⁻ khác?',
+      en: 'In [PtCl₃(NH₃)]⁻ + NH₃ → cis-[PtCl₂(NH₃)₂], why is the displaced Cl⁻ located trans to another Cl⁻ rather than trans to NH₃?'
+    },
+    options: [
+      {
+        id: 'a',
+        label: {
+          vi: 'Vì Cl⁻ có hiệu ứng trans mạnh hơn NH₃, làm hoạt hoá và đẩy nhanh việc thế phối tử nằm đối diện nó qua trạng thái 5 phối trí',
+          en: 'Because Cl⁻ exerts a stronger trans effect than NH₃, labilizing the ligand opposite it through the 5-coordinate TBP transition state'
+        }
+      },
+      {
+        id: 'b',
+        label: {
+          vi: 'Vì hai nhóm NH₃ hút nhau bằng liên kết hiđro mạnh hơn lực đẩy lập thể',
+          en: 'Because two NH₃ ligands attract each other more strongly than steric repulsion'
+        }
+      }
+    ],
+    correctId: 'a',
+    explanation: {
+      vi: 'Theo dãy hiệu ứng trans (Cl⁻ > NH₃), liên kết Pt–Cl nằm trans với Cl⁻ bị labilize mạnh hơn Pt–Cl nằm trans với NH₃, nên NH₃ mới đi vào tạo chọn lọc đồng phân cis (Cisplatin).',
+      en: 'Because Cl⁻ sits higher in the trans-effect series than NH₃, a Pt–Cl bond trans to Cl⁻ is selectively replaced, yielding cis-[PtCl₂(NH₃)₂] (Cisplatin).'
     }
   },
   {
@@ -259,6 +382,11 @@ export const SELF_CHECK_QUESTIONS: readonly SelfCheckQuestion[] = [
   }
 ];
 
-export function getQuestionsByTopic(topic: SelfCheckTopic): SelfCheckQuestion[] {
-  return SELF_CHECK_QUESTIONS.filter((q) => q.topic === topic);
+export function getQuestionsByTopic(topic: SelfCheckTopic, reactionId?: string): SelfCheckQuestion[] {
+  const byTopic = SELF_CHECK_QUESTIONS.filter((q) => q.topic === topic);
+  if (topic === 'reactions' && reactionId) {
+    const matched = byTopic.filter((q) => q.reactionIds?.includes(reactionId));
+    if (matched.length > 0) return matched;
+  }
+  return byTopic;
 }
