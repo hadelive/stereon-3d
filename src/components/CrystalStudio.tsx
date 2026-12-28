@@ -1,12 +1,23 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { Box, Grid2x2, Hexagon, RefreshCw, RotateCcw } from 'lucide-react';
+import { Box, Grid2x2, Hexagon, Layers, RefreshCw, RotateCcw } from 'lucide-react';
 import { Locale, UiStrings } from '../i18n';
+import type { CrystalId, FccVoidMode } from '../lessonState';
 import { buildDiamondGraph, extractAdamantaneCage } from '../chemistry/diamond';
+import {
+  bccPackingEfficiency,
+  buildBccCell,
+  buildCaF2Cell,
+  buildZnSCell,
+  caf2PackingEfficiency,
+  fccOctahedralVoidMarkers,
+  fccTetrahedralVoidMarkers,
+  znsPackingEfficiency
+} from '../chemistry/crystalLattices';
 import { attachWebglContextLifecycle } from './webglLifecycle';
 
-export type CrystalId = 'nacl' | 'cscl' | 'diamond' | 'fcc';
+export type { CrystalId };
 
 interface CrystalAtom {
   pos: [number, number, number]; // Fractional coordinates in [0, 1]
@@ -18,9 +29,12 @@ interface CrystalAtom {
 interface CrystalDef {
   id: CrystalId;
   formula: Record<Locale, string>;
+  spaceGroup: string;
   cn: Record<Locale, string>;
   zCount: string;
   nearestNeighborExpr: string;
+  packingText: Record<Locale, string>;
+  radiusRatioText?: Record<Locale, string>;
   sharingBreakdown: Record<Locale, Array<{ label: string; calc: string; total: string }>>;
   note: Record<Locale, string>;
   buildUnitCell: () => { atoms: CrystalAtom[]; bonds: Array<[number, number]> };
@@ -114,9 +128,18 @@ const CRYSTALS: CrystalDef[] = [
   {
     id: 'nacl',
     formula: { vi: 'NaCl', en: 'NaCl' },
+    spaceGroup: 'Fm3̄m',
     cn: { vi: '6 : 6', en: '6 : 6' },
     zCount: '4 NaCl',
     nearestNeighborExpr: 'a / 2',
+    packingText: {
+      vi: 'Mô hình cầu cứng tiếp xúc (q = 0.414): ~79.3%',
+      en: 'Ideal touching hard-sphere limit (q = 0.414): ~79.3%'
+    },
+    radiusRatioText: {
+      vi: 'Tỉ lệ r₊/r₋ bát diện lý tưởng: 0.414–0.732',
+      en: 'Ideal octahedral r₊/r₋ heuristic: 0.414–0.732'
+    },
     sharingBreakdown: {
       vi: [
         { label: 'Cl⁻ ở 8 đỉnh + 6 tâm mặt', calc: '8×1/8 + 6×1/2', total: '4 Cl⁻' },
@@ -136,9 +159,18 @@ const CRYSTALS: CrystalDef[] = [
   {
     id: 'cscl',
     formula: { vi: 'CsCl', en: 'CsCl' },
+    spaceGroup: 'Pm3̄m',
     cn: { vi: '8 : 8', en: '8 : 8' },
     zCount: '1 CsCl',
     nearestNeighborExpr: '√3a / 2',
+    packingText: {
+      vi: 'Mô hình cầu cứng tiếp xúc (q = 0.732): ~72.9%',
+      en: 'Ideal touching hard-sphere limit (q = 0.732): ~72.9%'
+    },
+    radiusRatioText: {
+      vi: 'Tỉ lệ r₊/r₋ lập phương lý tưởng: 0.732–1.000',
+      en: 'Ideal cubic r₊/r₋ heuristic: 0.732–1.000'
+    },
     sharingBreakdown: {
       vi: [
         { label: 'Cl⁻ ở 8 đỉnh hình lập phương', calc: '8 × 1/8', total: '1 Cl⁻' },
@@ -158,9 +190,14 @@ const CRYSTALS: CrystalDef[] = [
   {
     id: 'diamond',
     formula: { vi: 'C (Kim cương)', en: 'C (Diamond)' },
+    spaceGroup: 'Fd3̄m',
     cn: { vi: '4 (tứ diện sp³)', en: '4 (sp³ tetrahedral)' },
     zCount: '8 C',
     nearestNeighborExpr: '√3a / 4',
+    packingText: {
+      vi: 'π√3 / 16 = 34.01% (mạng cộng hoá trị mở)',
+      en: 'π√3 / 16 = 34.01% (open covalent network)'
+    },
     sharingBreakdown: {
       vi: [
         { label: 'C khung FCC (8 đỉnh + 6 mặt)', calc: '8×1/8 + 6×1/2', total: '4 C' },
@@ -180,9 +217,14 @@ const CRYSTALS: CrystalDef[] = [
   {
     id: 'fcc',
     formula: { vi: 'Cu (FCC)', en: 'Cu (FCC)' },
+    spaceGroup: 'Fm3̄m',
     cn: { vi: '12 (ABCABC)', en: '12 (ABCABC)' },
     zCount: '4 Cu',
     nearestNeighborExpr: 'a / √2',
+    packingText: {
+      vi: 'π√2 / 6 = 74.05% (4 hốc bát diện + 8 hốc tứ diện)',
+      en: 'π√2 / 6 = 74.05% (4 octahedral + 8 tetrahedral voids)'
+    },
     sharingBreakdown: {
       vi: [
         { label: '8 nguyên tử ở đỉnh', calc: '8 × 1/8', total: '1 Cu' },
@@ -194,10 +236,99 @@ const CRYSTALS: CrystalDef[] = [
       ]
     },
     note: {
-      vi: 'Xếp chặt lập phương tâm diện đạt độ đặc khít cực đại 74% theo thứ tự lớp ABCABC dọc đường chéo chính (111) đồng nhất xuyên suốt mạng tinh thể.',
-      en: 'Face-centered cubic closest packing achieves the maximum 74% packing efficiency (consistent global ABCABC (111) stacking, CN = 12).'
+      vi: 'Xếp chặt lập phương tâm diện đạt độ đặc khít cực đại 74.05% theo thứ tự lớp ABCABC. Bật chế độ Hốc tinh thể để quan sát 4 hốc bát diện (r/R ≤ 0.414) và 8 hốc tứ diện (r/R ≤ 0.225).',
+      en: 'Face-centered cubic closest packing reaches 74.05% efficiency (ABCABC stacking). Toggle interstitial voids to inspect the 4 octahedral (r/R ≤ 0.414) and 8 tetrahedral (r/R ≤ 0.225) holes.'
     },
     buildUnitCell: buildFccMetal
+  },
+  {
+    id: 'bcc',
+    formula: { vi: 'α-Fe (BCC)', en: 'α-Fe (BCC)' },
+    spaceGroup: 'Im3̄m',
+    cn: { vi: '8', en: '8' },
+    zCount: '2 Fe',
+    nearestNeighborExpr: '√3a / 2',
+    packingText: {
+      vi: `π√3 / 8 = ${(bccPackingEfficiency() * 100).toFixed(2)}% (quả cầu kim loại đồng nhất)`,
+      en: `π√3 / 8 = ${(bccPackingEfficiency() * 100).toFixed(2)}% (identical touching metal spheres)`
+    },
+    sharingBreakdown: {
+      vi: [
+        { label: '8 nguyên tử Fe ở đỉnh', calc: '8 × 1/8', total: '1 Fe' },
+        { label: '1 nguyên tử Fe ở tâm khối', calc: '1 × 1', total: '1 Fe' }
+      ],
+      en: [
+        { label: '8 corner Fe atoms', calc: '8 × 1/8', total: '1 Fe' },
+        { label: '1 body-centered Fe atom', calc: '1 × 1', total: '1 Fe' }
+      ]
+    },
+    note: {
+      vi: 'Mạng lập phương tâm khối (BCC) thực sự có nguyên tử cùng loại ở 8 đỉnh và 1 tâm khối (Z = 2, CN = 8). Khác hoàn toàn với CsCl dù hình học đỉnh giống nhau.',
+      en: 'True body-centered cubic (BCC) metal places identical Fe atoms at all 8 corners and the body center (Z = 2, CN = 8). Do not confuse with CsCl (two distinct ions).'
+    },
+    buildUnitCell: buildBccCell
+  },
+  {
+    id: 'zns',
+    formula: { vi: 'ZnS (Sphalerite)', en: 'ZnS (Sphalerite)' },
+    spaceGroup: 'F4̄3m',
+    cn: { vi: '4 : 4 (tứ diện)', en: '4 : 4 (tetrahedral)' },
+    zCount: '4 ZnS',
+    nearestNeighborExpr: '√3a / 4',
+    packingText: {
+      vi: `Mô hình cầu cứng tiếp xúc (q = √(3/2)−1 = 0.225): ${(znsPackingEfficiency() * 100).toFixed(2)}%`,
+      en: `Ideal touching hard-sphere limit (q = 0.225): ${(znsPackingEfficiency() * 100).toFixed(2)}%`
+    },
+    radiusRatioText: {
+      vi: 'Tỉ lệ r₊/r₋ tứ diện lý tưởng: 0.225–0.414',
+      en: 'Ideal tetrahedral r₊/r₋ heuristic: 0.225–0.414'
+    },
+    sharingBreakdown: {
+      vi: [
+        { label: 'S²⁻ khung FCC (8 đỉnh + 6 mặt)', calc: '8×1/8 + 6×1/2', total: '4 S²⁻' },
+        { label: 'Zn²⁺ chiếm 1/2 số hốc tứ diện', calc: '4 × 1', total: '4 Zn²⁺' }
+      ],
+      en: [
+        { label: 'S²⁻ FCC frame (8 corners + 6 faces)', calc: '8×1/8 + 6×1/2', total: '4 S²⁻' },
+        { label: 'Zn²⁺ in half of tetrahedral voids', calc: '4 × 1', total: '4 Zn²⁺' }
+      ]
+    },
+    note: {
+      vi: 'Cấu trúc blende kẽm (sphalerite): giống mạng kim cương nhưng hai phân mạng là S²⁻ (FCC) và Zn²⁺ (4 trong 8 hốc tứ diện), cho 16 liên kết Zn–S trong ô cơ sở.',
+      en: 'Zincblende (sphalerite) shares the diamond topology with S²⁻ on FCC sites and Zn²⁺ occupying half (4 of 8) of the tetrahedral voids (16 Zn–S edges per cell).'
+    },
+    buildUnitCell: buildZnSCell
+  },
+  {
+    id: 'caf2',
+    formula: { vi: 'CaF₂ (Fluorite)', en: 'CaF₂ (Fluorite)' },
+    spaceGroup: 'Fm3̄m',
+    cn: { vi: 'Ca²⁺: 8, F⁻: 4', en: 'Ca²⁺: 8, F⁻: 4' },
+    zCount: '4 CaF₂',
+    nearestNeighborExpr: '√3a / 4',
+    packingText: {
+      vi: `Mô hình cầu cứng tiếp xúc (q = √3−1 = 0.732): ${(caf2PackingEfficiency() * 100).toFixed(2)}%`,
+      en: `Ideal touching hard-sphere limit (q = 0.732): ${(caf2PackingEfficiency() * 100).toFixed(2)}%`
+    },
+    radiusRatioText: {
+      vi: 'Tỉ lệ r₊/r₋ lập phương lý tưởng: 0.732–1.000',
+      en: 'Ideal cubic r₊/r₋ heuristic: 0.732–1.000'
+    },
+    sharingBreakdown: {
+      vi: [
+        { label: 'Ca²⁺ khung FCC (8 đỉnh + 6 mặt)', calc: '8×1/8 + 6×1/2', total: '4 Ca²⁺' },
+        { label: 'F⁻ lấp kín cả 8 hốc tứ diện', calc: '8 × 1', total: '8 F⁻' }
+      ],
+      en: [
+        { label: 'Ca²⁺ FCC frame (8 corners + 6 faces)', calc: '8×1/8 + 6×1/2', total: '4 Ca²⁺' },
+        { label: 'F⁻ occupying all 8 tetrahedral voids', calc: '8 × 1', total: '8 F⁻' }
+      ]
+    },
+    note: {
+      vi: 'Trong mạng fluorite CaF₂, ion F⁻ lấp đầy toàn bộ 8 hốc tứ diện của khung Ca²⁺ lập phương tâm diện (32 liên kết Ca–F trong ô cơ sở, phối trí 8 : 4).',
+      en: 'In fluorite (CaF₂), F⁻ ions occupy all 8 tetrahedral holes of the Ca²⁺ FCC lattice, producing 32 Ca–F bonds per cell and 8 : 4 coordination.'
+    },
+    buildUnitCell: buildCaF2Cell
   }
 ];
 
@@ -225,7 +356,12 @@ interface CrystalStudioProps {
   drawingActive?: boolean;
   initialCrystal?: CrystalId;
   initialCage?: boolean;
-  onStateChange?: (state: { crystalId: CrystalId; showAdamantane: boolean }) => void;
+  initialVoids?: FccVoidMode;
+  onStateChange?: (state: {
+    crystalId: CrystalId;
+    showAdamantane: boolean;
+    voids: FccVoidMode;
+  }) => void;
   onViewportChange?: () => void;
   overlay?: React.ReactNode;
 }
@@ -237,6 +373,7 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
   drawingActive = false,
   initialCrystal = 'nacl',
   initialCage = false,
+  initialVoids = 'none',
   onStateChange,
   onViewportChange,
   overlay
@@ -248,19 +385,23 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
   const [showAdamantane, setShowAdamantane] = useState<boolean>(
     initialCrystal === 'diamond' && initialCage
   );
+  const [voidsMode, setVoidsMode] = useState<FccVoidMode>(
+    initialCrystal === 'fcc' ? initialVoids : 'none'
+  );
   const savedLatticeRef = useRef<{ explode: number; slice: number; supercell: boolean }>({
     explode: 0,
     slice: 1,
     supercell: false
   });
   const cageActive = crystalId === 'diamond' && showAdamantane;
+  const activeVoids: FccVoidMode = crystalId === 'fcc' ? voidsMode : 'none';
   const effectiveSupercell = cageActive ? false : supercell;
   const effectiveExplode = cageActive ? 0 : explode;
   const effectiveSlice = cageActive ? 1 : slice;
 
   useEffect(() => {
-    onStateChange?.({ crystalId, showAdamantane: cageActive });
-  }, [crystalId, cageActive, onStateChange]);
+    onStateChange?.({ crystalId, showAdamantane: cageActive, voids: activeVoids });
+  }, [crystalId, cageActive, activeVoids, onStateChange]);
   const [showBox, setShowBox] = useState<boolean>(true);
   const [autoRotate, setAutoRotate] = useState<boolean>(false);
   const [resetSignal, setResetSignal] = useState<number>(0);
@@ -603,13 +744,83 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
       if (!usedBondMat) bondMat.dispose();
       if (fadedBondMat && !usedFadedBondMat) fadedBondMat.dispose();
     }
-  }, [crystal.id, unitData, effectiveExplode, effectiveSlice, effectiveSupercell, showBox, cageActive]);
+
+    // Render FCC octahedral (4) and/or tetrahedral (8) interstitial void markers (never counted as atoms)
+    if (crystal.id === 'fcc' && activeVoids !== 'none') {
+      const octGeo = new THREE.OctahedronGeometry(effectiveSupercell ? 0.16 : 0.23);
+      const tetGeo = new THREE.TetrahedronGeometry(effectiveSupercell ? 0.13 : 0.19);
+      const octMat = new THREE.MeshPhysicalMaterial({
+        color: 0x2563eb,
+        roughness: 0.25,
+        transparent: true,
+        opacity: 0.78
+      });
+      const tetMat = new THREE.MeshPhysicalMaterial({
+        color: 0xd97706,
+        roughness: 0.25,
+        transparent: true,
+        opacity: 0.82
+      });
+      const voidMarkers = [
+        ...(activeVoids === 'oct' || activeVoids === 'both' ? fccOctahedralVoidMarkers() : []),
+        ...(activeVoids === 'tet' || activeVoids === 'both' ? fccTetrahedralVoidMarkers() : [])
+      ];
+      const seenVoids = new Set<string>();
+      const explodeScale = 1 + effectiveExplode * 0.65;
+      const yMax = effectiveSupercell ? 2 : 1;
+      let usedOct = false;
+      let usedTet = false;
+
+      for (const rx of repeats) {
+        for (const ry of repeats) {
+          for (const rz of repeats) {
+            for (const vm of voidMarkers) {
+              const fx = vm.pos[0] + rx;
+              const fy = vm.pos[1] + ry;
+              const fz = vm.pos[2] + rz;
+              const vKey = `${vm.kind}_${Math.round(fx * 4)}_${Math.round(fy * 4)}_${Math.round(fz * 4)}`;
+              if (seenVoids.has(vKey)) continue;
+              seenVoids.add(vKey);
+
+              const yFrac = fy / yMax;
+              if (yFrac > effectiveSlice + 0.01) continue;
+
+              const wx = fx * cellSize - centerOffset;
+              const wy = fy * cellSize - centerOffset;
+              const wz = fz * cellSize - centerOffset;
+              const layerLift = effectiveExplode * (yFrac - 0.5) * 1.4;
+
+              const mesh = new THREE.Mesh(
+                vm.kind === 'oct' ? octGeo : tetGeo,
+                vm.kind === 'oct' ? octMat : tetMat
+              );
+              if (vm.kind === 'oct') usedOct = true;
+              else usedTet = true;
+              mesh.position.set(wx * explodeScale, wy * explodeScale + layerLift, wz * explodeScale);
+              grp.add(mesh);
+            }
+          }
+        }
+      }
+      if (!usedOct) {
+        octGeo.dispose();
+        octMat.dispose();
+      }
+      if (!usedTet) {
+        tetGeo.dispose();
+        tetMat.dispose();
+      }
+    }
+  }, [crystal.id, unitData, effectiveExplode, effectiveSlice, effectiveSupercell, showBox, cageActive, activeVoids]);
 
   const crystalLabels: Record<CrystalId, string> = {
     nacl: strings.crystalNacl,
     cscl: strings.crystalCscl,
     diamond: strings.crystalDiamond,
-    fcc: strings.crystalFcc
+    fcc: strings.crystalFcc,
+    bcc: locale === 'vi' ? 'α-Fe (BCC)' : 'α-Fe (BCC)',
+    zns: locale === 'vi' ? 'ZnS (Sphalerite)' : 'ZnS (Sphalerite)',
+    caf2: locale === 'vi' ? 'CaF₂ (Fluorite)' : 'CaF₂ (Fluorite)'
   };
 
   return (
@@ -622,12 +833,49 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
             <div className="float-formula-head">
               <span className="stage-category">{crystal.formula[locale]}</span>
               <span className="float-equation">
-                CN {crystal.cn[locale]} · Z = {crystal.zCount}
+                CN {crystal.cn[locale]}, Z = {crystal.zCount} ({crystal.spaceGroup})
               </span>
             </div>
           </div>
 
           <div className="stage-float-tr" role="toolbar">
+            {crystal.id === 'fcc' && (
+              <button
+                type="button"
+                className={`hud-btn ${activeVoids !== 'none' ? 'is-active' : ''}`}
+                aria-pressed={activeVoids !== 'none'}
+                onClick={() => {
+                  const next: FccVoidMode =
+                    activeVoids === 'none'
+                      ? 'both'
+                      : activeVoids === 'both'
+                        ? 'oct'
+                        : activeVoids === 'oct'
+                          ? 'tet'
+                          : 'none';
+                  setVoidsMode(next);
+                }}
+              >
+                <Layers size={14} aria-hidden="true" />
+                <span>
+                  {activeVoids === 'none'
+                    ? locale === 'vi'
+                      ? 'Hốc tinh thể'
+                      : 'FCC Voids'
+                    : activeVoids === 'both'
+                      ? locale === 'vi'
+                        ? 'Hốc: Bát + Tứ diện'
+                        : 'Voids: Oct + Tet'
+                      : activeVoids === 'oct'
+                        ? locale === 'vi'
+                          ? 'Hốc bát diện (4)'
+                          : 'Octahedral (4)'
+                        : locale === 'vi'
+                          ? 'Hốc tứ diện (8)'
+                          : 'Tetrahedral (8)'}
+                </span>
+              </button>
+            )}
             {crystal.id === 'diamond' && (
               <button
                 type="button"
@@ -762,14 +1010,41 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
           <section className="monograph-section">
             <h2 className="section-heading">{crystalLabels[crystal.id]}</h2>
             <p className="body-copy">{crystal.note[locale]}</p>
+            {crystal.id === 'fcc' && (
+              <div className="composer-row" style={{ marginTop: '10px' }}>
+                <span className="composer-label">
+                  {locale === 'vi' ? 'Hốc FCC' : 'FCC Voids'}
+                </span>
+                <div className="composer-chips" role="group">
+                  {(
+                    [
+                      ['none', locale === 'vi' ? 'Tắt' : 'Off'],
+                      ['oct', locale === 'vi' ? 'Bát diện (4)' : 'Oct (4)'],
+                      ['tet', locale === 'vi' ? 'Tứ diện (8)' : 'Tet (8)'],
+                      ['both', locale === 'vi' ? 'Cả hai' : 'Both']
+                    ] as Array<[FccVoidMode, string]>
+                  ).map(([id, lbl]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      className={`mini-chip ${activeVoids === id ? 'is-active' : ''}`}
+                      aria-pressed={activeVoids === id}
+                      onClick={() => setVoidsMode(id)}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {cageActive && (
               <div className="cage-callout" role="note">
                 <div className="cage-callout-head">
                   <strong className="mono-figure">C₁₀H₁₆</strong>
                   <span className="provenance-tag">
-                    {ADAMANTANE_CAGE.degreeThreeCount} CH + {ADAMANTANE_CAGE.degreeTwoCount} CH₂ ·{' '}
-                    {ADAMANTANE_CAGE.carbonIndices.length} C / {ADAMANTANE_CAGE.bonds.length}{' '}
-                    C<span className="glyph-bond-line" aria-hidden="true" />C
+                    {ADAMANTANE_CAGE.degreeThreeCount} CH + {ADAMANTANE_CAGE.degreeTwoCount} CH₂ ({ADAMANTANE_CAGE.carbonIndices.length} C, {ADAMANTANE_CAGE.bonds.length}{' '}
+                    C<span className="glyph-bond-line" aria-hidden="true" />C)
                   </span>
                 </div>
                 <p className="body-copy-sm">
@@ -794,6 +1069,12 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
                 </div>
               ))}
               <div className="telemetry-row" role="row">
+                <span className="telemetry-label">
+                  {locale === 'vi' ? 'Nhóm không gian' : 'Space group'}
+                </span>
+                <span className="mono-figure">{crystal.spaceGroup}</span>
+              </div>
+              <div className="telemetry-row" role="row">
                 <span className="telemetry-label">{strings.coordinationNumber}</span>
                 <span className="telemetry-val">{crystal.cn[locale]}</span>
               </div>
@@ -803,6 +1084,20 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
                 </span>
                 <span className="mono-figure">{crystal.nearestNeighborExpr}</span>
               </div>
+              <div className="telemetry-row" role="row">
+                <span className="telemetry-label">
+                  {locale === 'vi' ? 'Độ đặc khít' : 'Packing efficiency'}
+                </span>
+                <span className="telemetry-note">{crystal.packingText[locale]}</span>
+              </div>
+              {crystal.radiusRatioText && (
+                <div className="telemetry-row" role="row">
+                  <span className="telemetry-label">
+                    {locale === 'vi' ? 'Gợi ý tỉ lệ bán kính' : 'Radius-ratio guide'}
+                  </span>
+                  <span className="telemetry-note">{crystal.radiusRatioText[locale]}</span>
+                </div>
+              )}
               <div className="telemetry-row" role="row">
                 <span className="telemetry-label">{strings.formulaUnits}</span>
                 <span className="stage-indicator">{crystal.zCount}</span>

@@ -1,9 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { ArrowUpRight, Compass, Minus, Orbit, Plus, RefreshCw, RotateCcw } from 'lucide-react';
+import { ArrowUpRight, Compass, Layers, Minus, Orbit, Plus, RefreshCw, RotateCcw } from 'lucide-react';
 import { Locale, UiStrings } from '../i18n';
 import { isValidVseprConfig, solveVsepr } from '../chemistry/vsepr';
+import {
+  buildHybridLatheProfiles,
+  describeHybridOverlay
+} from '../chemistry/hybridOrbitals';
 import { attachWebglContextLifecycle } from './webglLifecycle';
 
 interface RealPreset {
@@ -85,8 +89,9 @@ interface VseprStudioProps {
   strings: UiStrings;
   presentMode: boolean;
   drawingActive?: boolean;
-  initialConfig?: { single: number; double: number; lone: number };
-  onStateChange?: (cfg: { single: number; double: number; lone: number }) => void;
+  initialConfig?: { single: number; double: number; lone: number; hybrid?: boolean };
+  onStateChange?: (cfg: { single: number; double: number; lone: number; hybrid: boolean }) => void;
+  onSwitchToField?: () => void;
   onViewportChange?: () => void;
   overlay?: React.ReactNode;
 }
@@ -98,24 +103,36 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
   drawingActive = false,
   initialConfig,
   onStateChange,
+  onSwitchToField,
   onViewportChange,
   overlay
 }) => {
   const [singleCount, setSingleCount] = useState<number>(initialConfig?.single ?? 3);
   const [doubleCount, setDoubleCount] = useState<number>(initialConfig?.double ?? 0);
   const [loneCount, setLoneCount] = useState<number>(initialConfig?.lone ?? 1);
+  const [showHybrids, setShowHybrids] = useState<boolean>(initialConfig?.hybrid ?? false);
+
+  const totalBonds = singleCount + doubleCount;
+  const solved = useMemo(() => solveVsepr(totalBonds, loneCount), [totalBonds, loneCount]);
+  const hybridSpec = useMemo(
+    () => describeHybridOverlay(singleCount, doubleCount, loneCount),
+    [singleCount, doubleCount, loneCount]
+  );
+  const effectiveShowHybrids = showHybrids && hybridSpec.supported;
 
   useEffect(() => {
-    onStateChange?.({ single: singleCount, double: doubleCount, lone: loneCount });
-  }, [singleCount, doubleCount, loneCount, onStateChange]);
+    onStateChange?.({
+      single: singleCount,
+      double: doubleCount,
+      lone: loneCount,
+      hybrid: effectiveShowHybrids
+    });
+  }, [singleCount, doubleCount, loneCount, effectiveShowHybrids, onStateChange]);
   const [showLonePairs, setShowLonePairs] = useState<boolean>(true);
   const [showAngles, setShowAngles] = useState<boolean>(true);
   const [showDipole, setShowDipole] = useState<boolean>(true);
   const [autoRotate, setAutoRotate] = useState<boolean>(false);
   const [resetSignal, setResetSignal] = useState<number>(0);
-
-  const totalBonds = singleCount + doubleCount;
-  const solved = useMemo(() => solveVsepr(totalBonds, loneCount), [totalBonds, loneCount]);
 
   const bondOrders = useMemo(() => {
     const arr: number[] = [];
@@ -125,6 +142,7 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
   }, [singleCount, doubleCount]);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const hybridGroupRef = useRef<THREE.Group | null>(null);
   const angleTagRef = useRef<HTMLDivElement | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
@@ -323,6 +341,10 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
       0.24
     );
     scene.add(dipoleArrow);
+
+    const hybridGroup = new THREE.Group();
+    scene.add(hybridGroup);
+    hybridGroupRef.current = hybridGroup;
 
     const ro = new ResizeObserver((entries) => {
       for (const entry of entries) {
@@ -533,11 +555,200 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
       (dipoleArrow.line.material as THREE.Material).dispose();
       dipoleArrow.cone.geometry.dispose();
       (dipoleArrow.cone.material as THREE.Material).dispose();
+      while (hybridGroup.children.length > 0) {
+        const obj = hybridGroup.children[0] as THREE.Mesh;
+        hybridGroup.remove(obj);
+        obj.geometry?.dispose();
+        if (obj.material && !Array.isArray(obj.material)) obj.material.dispose();
+      }
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
       }
     };
   }, []);
+
+  // Build sp / sp2 / sp3 hybrid lobes and pi-bond orbital overlays when enabled (SN <= 4 only)
+  useEffect(() => {
+    const grp = hybridGroupRef.current;
+    if (!grp) return;
+
+    const disposedGeos = new Set<THREE.BufferGeometry>();
+    const disposedMats = new Set<THREE.Material>();
+    while (grp.children.length > 0) {
+      const obj = grp.children[0] as THREE.Mesh;
+      grp.remove(obj);
+      if (obj.geometry && !disposedGeos.has(obj.geometry)) {
+        obj.geometry.dispose();
+        disposedGeos.add(obj.geometry);
+      }
+      if (obj.material && !Array.isArray(obj.material) && !disposedMats.has(obj.material)) {
+        obj.material.dispose();
+        disposedMats.add(obj.material);
+      }
+    }
+
+    if (!effectiveShowHybrids || !hybridSpec.m) return;
+
+    const profiles = buildHybridLatheProfiles(hybridSpec.m, 1.85, 32);
+    const posGeo = new THREE.LatheGeometry(
+      profiles.positive.map(([r, y]) => new THREE.Vector2(r, y)),
+      28
+    );
+    const negGeo = new THREE.LatheGeometry(
+      profiles.negative.map(([r, y]) => new THREE.Vector2(r, y)),
+      24
+    );
+
+    const hybPosMat = new THREE.MeshPhysicalMaterial({
+      color: 0x2563eb,
+      roughness: 0.28,
+      transparent: true,
+      opacity: 0.26,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+    const hybNegMat = new THREE.MeshPhysicalMaterial({
+      color: 0xd97706,
+      roughness: 0.28,
+      transparent: true,
+      opacity: 0.22,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+
+    const allDirs = [...solved.bondDirs, ...solved.loneDirs];
+    const upVec = new THREE.Vector3(0, 1, 0);
+    for (const d of allDirs) {
+      const dir = new THREE.Vector3(...d).normalize();
+      const q = new THREE.Quaternion().setFromUnitVectors(upVec, dir);
+      const mPos = new THREE.Mesh(posGeo, hybPosMat);
+      mPos.quaternion.copy(q);
+      const mNeg = new THREE.Mesh(negGeo, hybNegMat);
+      mNeg.quaternion.copy(q);
+      grp.add(mPos, mNeg);
+    }
+
+    // Build p-orbital lobe lathe for pi systems (CO2, BF3 empty p, SO2 delocalized pi)
+    if (hybridSpec.piKind !== 'none') {
+      const pPts: THREE.Vector2[] = [];
+      for (let i = 0; i <= 24; i++) {
+        const a = (i / 24) * (Math.PI / 2);
+        const rad = 1.08 * Math.cos(a);
+        pPts.push(new THREE.Vector2(Math.max(0.001, rad * Math.sin(a)), rad * Math.cos(a)));
+      }
+      const pLobeGeo = new THREE.LatheGeometry(pPts, 24);
+
+      const addPOrbital = (
+        origin: THREE.Vector3,
+        axis: THREE.Vector3,
+        posColor: number,
+        negColor: number,
+        opacity: number,
+        wireframe = false
+      ) => {
+        const pMatPos = new THREE.MeshPhysicalMaterial({
+          color: posColor,
+          roughness: 0.3,
+          transparent: true,
+          opacity,
+          wireframe,
+          side: THREE.DoubleSide,
+          depthWrite: false
+        });
+        const pMatNeg = new THREE.MeshPhysicalMaterial({
+          color: negColor,
+          roughness: 0.3,
+          transparent: true,
+          opacity,
+          wireframe,
+          side: THREE.DoubleSide,
+          depthWrite: false
+        });
+        const qPos = new THREE.Quaternion().setFromUnitVectors(upVec, axis.clone().normalize());
+        const qNeg = new THREE.Quaternion().setFromUnitVectors(
+          upVec,
+          axis.clone().normalize().negate()
+        );
+        const top = new THREE.Mesh(pLobeGeo, pMatPos);
+        top.position.copy(origin);
+        top.quaternion.copy(qPos);
+        const bot = new THREE.Mesh(pLobeGeo, pMatNeg);
+        bot.position.copy(origin);
+        bot.quaternion.copy(qNeg);
+        grp.add(top, bot);
+      };
+
+      const doubleLen = 1.52;
+      if (hybridSpec.piKind === 'co2-orthogonal') {
+        // Two mutually perpendicular pi systems: p_y on left O=C and p_z on right C=O (both on C)
+        addPOrbital(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 1, 0), 0x0f766e, 0xd97706, 0.32);
+        addPOrbital(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, 1), 0x7b3fb8, 0xc84324, 0.32);
+        addPOrbital(
+          new THREE.Vector3(-doubleLen, 0, 0),
+          new THREE.Vector3(0, 1, 0),
+          0x0f766e,
+          0xd97706,
+          0.26
+        );
+        addPOrbital(
+          new THREE.Vector3(doubleLen, 0, 0),
+          new THREE.Vector3(0, 0, 1),
+          0x7b3fb8,
+          0xc84324,
+          0.26
+        );
+      } else if (hybridSpec.piKind === 'bf3-empty-p') {
+        // Empty unhybridized central p_z orbital (translucent dashed/wireframe)
+        addPOrbital(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, 1), 0x5e5951, 0x5e5951, 0.35, true);
+      } else if (hybridSpec.piKind === 'so2-delocalized-pi') {
+        // One delocalized 3-center pi framework perpendicular to the molecular xy plane (along ±z)
+        const pz = new THREE.Vector3(0, 0, 1);
+        addPOrbital(new THREE.Vector3(0, 0, 0), pz, 0x0f766e, 0xd97706, 0.3);
+        solved.bondDirs.forEach((d) => {
+          const tip = new THREE.Vector3(...d).normalize().multiplyScalar(doubleLen);
+          addPOrbital(tip, pz, 0x0f766e, 0xd97706, 0.24);
+        });
+        // Smooth delocalized pi cloud bridges above (+z) and below (-z) O-S-O
+        const p0 = new THREE.Vector3(...solved.bondDirs[0]).normalize().multiplyScalar(doubleLen);
+        const p2 = new THREE.Vector3(...solved.bondDirs[1]).normalize().multiplyScalar(doubleLen);
+        const cloudPosMat = new THREE.MeshPhysicalMaterial({
+          color: 0x0f766e,
+          transparent: true,
+          opacity: 0.24,
+          depthWrite: false
+        });
+        const cloudNegMat = new THREE.MeshPhysicalMaterial({
+          color: 0xd97706,
+          transparent: true,
+          opacity: 0.24,
+          depthWrite: false
+        });
+        const bridgeGeo = new THREE.CylinderGeometry(0.14, 0.14, 1, 14);
+        const addBridge = (a: THREE.Vector3, b: THREE.Vector3, mat: THREE.Material) => {
+          const dir = new THREE.Vector3().subVectors(b, a);
+          const m = new THREE.Mesh(bridgeGeo, mat);
+          m.position.copy(a).addScaledVector(dir, 0.5);
+          m.quaternion.setFromUnitVectors(upVec, dir.clone().normalize());
+          m.scale.set(1, dir.length(), 1);
+          grp.add(m);
+        };
+        const zOff = new THREE.Vector3(0, 0, 0.66);
+        const midPos = new THREE.Vector3(0, 0, 0.72);
+        const midNeg = new THREE.Vector3(0, 0, -0.72);
+        addBridge(p0.clone().add(zOff), midPos, cloudPosMat);
+        addBridge(midPos, p2.clone().add(zOff), cloudPosMat);
+        addBridge(p0.clone().sub(zOff), midNeg, cloudNegMat);
+        addBridge(midNeg, p2.clone().sub(zOff), cloudNegMat);
+      } else if (hybridSpec.piKind === 'planar-pi') {
+        const pz = new THREE.Vector3(0, 0, 1);
+        addPOrbital(new THREE.Vector3(0, 0, 0), pz, 0x0f766e, 0xd97706, 0.28);
+        for (let i = 0; i < doubleCount && i < solved.bondDirs.length; i++) {
+          const tip = new THREE.Vector3(...solved.bondDirs[i]).normalize().multiplyScalar(doubleLen);
+          addPOrbital(tip, pz, 0x0f766e, 0xd97706, 0.22);
+        }
+      }
+    }
+  }, [effectiveShowHybrids, hybridSpec, solved.bondDirs, solved.loneDirs, doubleCount]);
 
   useEffect(() => {
     if (resetSignal === 0) return;
@@ -562,15 +773,42 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
           <div className="viewport-canvas-wrap" ref={containerRef} />
 
           <div className="stage-float-tl">
+            {onSwitchToField && (
+              <nav className="float-index" aria-label={locale === 'vi' ? 'Bài học hình học vô cơ' : 'Geometry lessons'}>
+                <button type="button" className="float-tab is-active" aria-current="page">
+                  <span>{locale === 'vi' ? 'VSEPR & Lai hoá' : 'VSEPR & Hybrids'}</span>
+                </button>
+                <button type="button" className="float-tab" onClick={onSwitchToField}>
+                  <span>{locale === 'vi' ? 'Trường tinh thể & Spin' : 'Crystal Field & Spin'}</span>
+                </button>
+              </nav>
+            )}
             <div className="float-formula-head">
               <span className="stage-category">{solved.formula}</span>
               <span className="float-equation">
-                {solved.molecularGeo[locale]} · {solved.hybrid} · {solved.angleText}
+                {solved.molecularGeo[locale]} ({solved.hybrid}, {solved.angleText})
               </span>
             </div>
           </div>
 
           <div className="stage-float-tr" role="toolbar">
+            <button
+              type="button"
+              className={`hud-btn ${effectiveShowHybrids ? 'is-active' : ''}`}
+              aria-pressed={effectiveShowHybrids}
+              disabled={!hybridSpec.supported}
+              title={
+                !hybridSpec.supported
+                  ? locale === 'vi'
+                    ? 'Không phủ orbital lai hoá d cho SN 5–6'
+                    : 'No d-hybrid overlay for SN 5–6'
+                  : undefined
+              }
+              onClick={() => setShowHybrids((v) => !v)}
+            >
+              <Layers size={14} aria-hidden="true" />
+              <span>{locale === 'vi' ? 'Lai hoá + π' : 'Hybrids + π'}</span>
+            </button>
             <button
               type="button"
               className={`hud-btn ${showAngles ? 'is-active' : ''}`}
@@ -807,11 +1045,27 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
               </div>
             </div>
 
+            {effectiveShowHybrids && (
+              <div className="cage-callout" role="note" style={{ marginTop: '10px' }}>
+                <div className="cage-callout-head">
+                  <strong className="mono-figure">{hybridSpec.label}</strong>
+                  <span className="provenance-tag">
+                    {hybridSpec.isDistortedSchematic
+                      ? locale === 'vi'
+                        ? 'Minh hoạ trục biến dạng'
+                        : 'Schematic distorted axes'
+                      : locale === 'vi'
+                        ? 'Pha hàm sóng (+) / (−)'
+                        : 'Wavefunction phase (+) / (−)'}
+                  </span>
+                </div>
+                <p className="body-copy-sm">{hybridSpec.note[locale]}</p>
+              </div>
+            )}
+
             {solved.sn >= 5 && (
-              <p className="body-copy-sm">
-                {locale === 'vi'
-                  ? '*Ký hiệu sp³d / sp³d² là nhãn giảng dạy kinh điển cho hình học SN = 5, 6 (liên kết thực tế trong phân tử siêu hóa trị chủ yếu mang bản chất 3 tâm – 4 electron).'
-                  : '*sp³d / sp³d² are traditional steric-number labels; bonding in main-group hypervalent species is primarily 3-center 4-electron rather than d-orbital hybridization.'}
+              <p className="body-copy-sm" style={{ marginTop: '10px' }}>
+                {hybridSpec.note[locale]}
               </p>
             )}
           </section>

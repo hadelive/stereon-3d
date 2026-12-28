@@ -29,6 +29,7 @@ interface MoleculeExplorerProps {
   initialCid?: number | null;
   initialBundled?: string | null;
   onShareStateChange?: (state: { cid: number | null; bundled: string | null; isLocalFile: boolean }) => void;
+  onSwitchToChirality?: () => void;
   onOpenTrajectory?: (xyzText: string, title: string) => void;
   onViewportChange?: () => void;
   overlay?: React.ReactNode;
@@ -92,6 +93,7 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
   initialCid = null,
   initialBundled = null,
   onShareStateChange,
+  onSwitchToChirality,
   onOpenTrajectory,
   onViewportChange,
   overlay
@@ -925,6 +927,16 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
           )}
 
           <div className="stage-float-tl">
+            {onSwitchToChirality && (
+              <nav className="float-index" aria-label={locale === 'vi' ? 'Chế độ phân tử' : 'Molecule lessons'}>
+                <button type="button" className="float-tab is-active" aria-current="page">
+                  <span>{locale === 'vi' ? 'Tra cứu 3D' : 'Molecule Search'}</span>
+                </button>
+                <button type="button" className="float-tab" onClick={onSwitchToChirality}>
+                  <span>{locale === 'vi' ? 'Đồng phân quang học' : 'Chirality Lab'}</span>
+                </button>
+              </nav>
+            )}
             <div className="float-formula-head">
               <span className="stage-category">{molecule.name}</span>
               <span className="float-equation">

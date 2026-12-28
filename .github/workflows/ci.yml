@@ -18,19 +18,33 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
-      - name: Check initial JS gzip bundle budget (<= 250 KB)
+      - name: Check static entry JS gzip bundle budget (<= 250 KiB) & lazy isolation
         run: |
           node -e '
             const fs = require("fs");
             const zlib = require("zlib");
-            const files = fs.readdirSync("dist/assets").filter((f) => /^(index|react|three)-.*\.js$/.test(f));
+            const manifest = JSON.parse(fs.readFileSync("dist/.vite/manifest.json", "utf8"));
+            const entry = Object.values(manifest).find((m) => m.isEntry);
+            if (!entry) throw new Error("Vite entry missing from manifest");
+            const visited = new Set();
+            const walk = (key) => {
+              const node = manifest[key];
+              if (!node || visited.has(node.file)) return;
+              visited.add(node.file);
+              for (const imp of node.imports || []) walk(imp);
+            };
+            walk(entry.src);
             let total = 0;
-            for (const f of files) {
-              const gz = zlib.gzipSync(fs.readFileSync("dist/assets/" + f)).length;
-              console.log(f, (gz / 1024).toFixed(1), "KB gzip");
+            for (const file of visited) {
+              if (!file.endsWith(".js")) continue;
+              if (/ChiralityLab|CrystalFieldLab|PathwayStudio/.test(file)) {
+                throw new Error("Lazy lesson chunk leaked into eager graph: " + file);
+              }
+              const gz = zlib.gzipSync(fs.readFileSync("dist/" + file)).length;
+              console.log(file, (gz / 1024).toFixed(2), "KiB gzip");
               total += gz;
             }
-            console.log("Initial JS total:", (total / 1024).toFixed(1), "KB gzip");
+            console.log("Static entry JS total:", (total / 1024).toFixed(2), "KiB gzip");
             if (total > 250 * 1024) process.exit(1);
           '
       - name: Install Playwright Chromium

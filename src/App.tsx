@@ -42,7 +42,12 @@ import type { CrystalId } from './components/CrystalStudio';
 import { Locale, REACTION_TRANSLATIONS, ReactionLocaleText, UI_STRINGS } from './i18n';
 import { ENGLISH_REACTION_DETAILS } from './i18n/reactionDetails';
 import {
+  ChiralityUrlState,
+  CrystalFieldUrlState,
+  FccVoidMode,
+  LessonId,
   parseLessonStateFromSearch,
+  PathwayStepId,
   serializeLessonStateToSearch,
   StudioMode
 } from './lessonState';
@@ -56,6 +61,9 @@ const CrystalStudio = lazy(() =>
 const MoleculeExplorer = lazy(() =>
   import('./components/MoleculeExplorer').then((m) => ({ default: m.MoleculeExplorer }))
 );
+const ChiralityLab = lazy(() => import('./components/ChiralityLab'));
+const CrystalFieldLab = lazy(() => import('./components/CrystalFieldLab'));
+const PathwayStudio = lazy(() => import('./components/PathwayStudio'));
 
 const DEFAULT_IRC_MECHANISM = parseMultiFrameXyzTrajectory(
   SAMPLE_HCN_HNC_XYZ,
@@ -66,6 +74,7 @@ const DEFAULT_IRC_MECHANISM = parseMultiFrameXyzTrajectory(
 export const App: React.FC = () => {
   const initial = useMemo(() => parseLessonStateFromSearch(window.location.search), []);
   const [studioMode, setStudioMode] = useState<StudioMode>(initial.mode);
+  const [lesson, setLesson] = useState<LessonId>(initial.lesson);
   const [locale, setLocale] = useState<Locale>(initial.lang);
   const [presentMode, setPresentMode] = useState<boolean>(initial.present);
   const [drawMode, setDrawMode] = useState<boolean>(false);
@@ -97,11 +106,16 @@ export const App: React.FC = () => {
   const [selectedAtomId, setSelectedAtomId] = useState<string | null>(null);
   const [resetSignal, setResetSignal] = useState<number>(0);
 
-  // Shareable state across non-reaction studios + clipboard feedback + offline badge
+  // Shareable state across non-reaction studios + lazy lessons + clipboard feedback + offline badge
   const [vseprState, setVseprState] = useState(initial.vsepr);
-  const [crystalState, setCrystalState] = useState<{ crystalId: CrystalId; showAdamantane: boolean }>({
+  const [crystalState, setCrystalState] = useState<{
+    crystalId: CrystalId;
+    showAdamantane: boolean;
+    voids: FccVoidMode;
+  }>({
     crystalId: initial.crystal,
-    showAdamantane: initial.cage
+    showAdamantane: initial.cage,
+    voids: initial.voids
   });
   const [exploreShareState, setExploreShareState] = useState<{
     cid: number | null;
@@ -112,6 +126,10 @@ export const App: React.FC = () => {
     bundled: initial.exploreBundled,
     isLocalFile: false
   });
+  const [chiralityState, setChiralityState] = useState<ChiralityUrlState>(initial.chirality);
+  const [fieldState, setFieldState] = useState<CrystalFieldUrlState>(initial.field);
+  const [pathwayStep, setPathwayStep] = useState<PathwayStepId>(initial.pathwayStep);
+  const [crystalNavNonce, setCrystalNavNonce] = useState<number>(0);
   const [shareToast, setShareToast] = useState<{ text: string; copied: boolean } | null>(null);
   const shareTimerRef = useRef<number>(0);
   const [offlineReady, setOfflineReady] = useState<boolean>(false);
@@ -215,6 +233,7 @@ export const App: React.FC = () => {
     () =>
       serializeLessonStateToSearch({
         mode: studioMode,
+        lesson,
         lang: locale,
         present: presentMode,
         rxnId: isIrcMode ? 'irc' : baseReaction.id,
@@ -228,11 +247,16 @@ export const App: React.FC = () => {
         vsepr: vseprState,
         crystal: crystalState.crystalId,
         cage: crystalState.showAdamantane,
+        voids: crystalState.voids,
         exploreCid: exploreShareState.cid,
-        exploreBundled: exploreShareState.bundled
+        exploreBundled: exploreShareState.bundled,
+        chirality: chiralityState,
+        field: fieldState,
+        pathwayStep
       }),
     [
       studioMode,
+      lesson,
       locale,
       presentMode,
       isIrcMode,
@@ -246,7 +270,10 @@ export const App: React.FC = () => {
       showOrbitals,
       vseprState,
       crystalState,
-      exploreShareState
+      exploreShareState,
+      chiralityState,
+      fieldState,
+      pathwayStep
     ]
   );
 
@@ -262,8 +289,8 @@ export const App: React.FC = () => {
   }, [currentSearch, playing]);
 
   const isLocalUnshareable =
-    (studioMode === 'reactions' && isIrcMode && ircIsLocalUpload) ||
-    (studioMode === 'explore' && exploreShareState.isLocalFile);
+    (studioMode === 'reactions' && lesson === null && isIrcMode && ircIsLocalUpload) ||
+    (studioMode === 'explore' && lesson === null && exploreShareState.isLocalFile);
 
   const handleCopyLessonLink = async () => {
     window.clearTimeout(shareTimerRef.current);
@@ -315,6 +342,7 @@ export const App: React.FC = () => {
       } else if (
         e.code === 'Space' &&
         studioMode === 'reactions' &&
+        lesson === null &&
         !(el instanceof HTMLButtonElement) &&
         el?.getAttribute('role') !== 'slider'
       ) {
@@ -332,11 +360,11 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [drawMode, selectedAtomId, presentMode, studioMode]);
+  }, [drawMode, selectedAtomId, presentMode, studioMode, lesson]);
 
   // Forward reaction playback stops cleanly at product (t = 1) rather than implying reversibility
   useEffect(() => {
-    if (!playing || studioMode !== 'reactions') return;
+    if (!playing || studioMode !== 'reactions' || lesson !== null) return;
     let rafId = 0;
     let last = performance.now();
 
@@ -433,6 +461,7 @@ export const App: React.FC = () => {
         setIrcReaction(parsed);
         setIrcIsLocalUpload(isLocal);
         setStudioMode('reactions');
+        setLesson(null);
         setReactionId('irc');
         setPlaying(false);
         setSelectedAtomId(null);
@@ -562,6 +591,16 @@ export const App: React.FC = () => {
     />
   );
 
+  const navigateToStudio = (nextMode: StudioMode, nextLesson: LessonId = null) => {
+    cancelAnimationFrame(tweenRafRef.current);
+    setPlaying(false);
+    setSelectedAtomId(null);
+    clearStaleInk(false);
+    setClearDrawSignal((n) => n + 1);
+    setStudioMode(nextMode);
+    setLesson(nextLesson);
+  };
+
   return (
     <div className={`app-shell ${presentMode ? 'is-present-shell' : ''}`}>
       <header className="masthead">
@@ -575,10 +614,7 @@ export const App: React.FC = () => {
               type="button"
               className={`index-link ${studioMode === 'reactions' ? 'is-active' : ''}`}
               aria-current={studioMode === 'reactions' ? 'page' : undefined}
-              onClick={() => {
-                setStudioMode('reactions');
-                setClearDrawSignal((n) => n + 1);
-              }}
+              onClick={() => navigateToStudio('reactions', null)}
             >
               {strings.studioReactions}
             </button>
@@ -586,11 +622,7 @@ export const App: React.FC = () => {
               type="button"
               className={`index-link ${studioMode === 'vsepr' ? 'is-active' : ''}`}
               aria-current={studioMode === 'vsepr' ? 'page' : undefined}
-              onClick={() => {
-                setPlaying(false);
-                setStudioMode('vsepr');
-                setClearDrawSignal((n) => n + 1);
-              }}
+              onClick={() => navigateToStudio('vsepr', null)}
             >
               {strings.studioVsepr}
             </button>
@@ -598,11 +630,7 @@ export const App: React.FC = () => {
               type="button"
               className={`index-link ${studioMode === 'crystals' ? 'is-active' : ''}`}
               aria-current={studioMode === 'crystals' ? 'page' : undefined}
-              onClick={() => {
-                setPlaying(false);
-                setStudioMode('crystals');
-                setClearDrawSignal((n) => n + 1);
-              }}
+              onClick={() => navigateToStudio('crystals', null)}
             >
               {strings.studioCrystals}
             </button>
@@ -610,11 +638,7 @@ export const App: React.FC = () => {
               type="button"
               className={`index-link ${studioMode === 'explore' ? 'is-active' : ''}`}
               aria-current={studioMode === 'explore' ? 'page' : undefined}
-              onClick={() => {
-                setPlaying(false);
-                setStudioMode('explore');
-                setClearDrawSignal((n) => n + 1);
-              }}
+              onClick={() => navigateToStudio('explore', null)}
             >
               {locale === 'vi' ? 'Tra cứu chất' : 'Any Molecule'}
             </button>
@@ -698,14 +722,14 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {studioMode === 'reactions' && (
+      {studioMode === 'reactions' && lesson === null && (
         <span className="sr-only" role="status" aria-live="polite">
           {localized.shortTitle}: {activeStageAnnouncement}
         </span>
       )}
 
-      <StudioErrorBoundary locale={locale} resetKey={`${studioMode}-${reaction.id}`}>
-        {studioMode === 'reactions' && (
+      <StudioErrorBoundary locale={locale} resetKey={`${studioMode}-${lesson ?? 'base'}-${reaction.id}`}>
+        {studioMode === 'reactions' && lesson === null && (
           <main className={`studio-layout ${presentMode ? 'is-presenting' : ''}`}>
             <section className="studio-stage" aria-label={strings.studioReactions}>
               <div
@@ -783,6 +807,14 @@ export const App: React.FC = () => {
                     >
                       <span className="index-num">XYZ</span>
                       <span>IRC</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="float-tab"
+                      onClick={() => navigateToStudio('reactions', 'pathway')}
+                    >
+                      <span className="index-num">3D</span>
+                      <span>{locale === 'vi' ? 'Sơ đồ tổng hợp' : 'Pathway'}</span>
                     </button>
                   </nav>
                   <div className="float-equation">{displayEquation}</div>
@@ -1175,7 +1207,29 @@ export const App: React.FC = () => {
             </main>
           }
         >
-          {studioMode === 'vsepr' && (
+          {studioMode === 'reactions' && lesson === 'pathway' && (
+            <PathwayStudio
+              locale={locale}
+              presentMode={presentMode}
+              drawingActive={drawMode}
+              initialStep={pathwayStep}
+              onStepChange={setPathwayStep}
+              onSwitchToMechanisms={() => navigateToStudio('reactions', null)}
+              onOpenDiamondCage={() => {
+                setCrystalState({
+                  crystalId: 'diamond',
+                  showAdamantane: true,
+                  voids: 'none'
+                });
+                setCrystalNavNonce((n) => n + 1);
+                navigateToStudio('crystals', null);
+              }}
+              onViewportChange={() => clearStaleInk(true)}
+              overlay={annotationLayer}
+            />
+          )}
+
+          {studioMode === 'vsepr' && lesson === null && (
             <VseprStudio
               locale={locale}
               strings={strings}
@@ -1183,6 +1237,20 @@ export const App: React.FC = () => {
               drawingActive={drawMode}
               initialConfig={vseprState}
               onStateChange={setVseprState}
+              onSwitchToField={() => navigateToStudio('vsepr', 'field')}
+              onViewportChange={() => clearStaleInk(true)}
+              overlay={annotationLayer}
+            />
+          )}
+
+          {studioMode === 'vsepr' && lesson === 'field' && (
+            <CrystalFieldLab
+              locale={locale}
+              presentMode={presentMode}
+              drawingActive={drawMode}
+              initialState={fieldState}
+              onStateChange={setFieldState}
+              onSwitchToVsepr={() => navigateToStudio('vsepr', null)}
               onViewportChange={() => clearStaleInk(true)}
               overlay={annotationLayer}
             />
@@ -1190,19 +1258,21 @@ export const App: React.FC = () => {
 
           {studioMode === 'crystals' && (
             <CrystalStudio
+              key={crystalNavNonce}
               locale={locale}
               strings={strings}
               presentMode={presentMode}
               drawingActive={drawMode}
               initialCrystal={crystalState.crystalId}
               initialCage={crystalState.showAdamantane}
+              initialVoids={crystalState.voids}
               onStateChange={setCrystalState}
               onViewportChange={() => clearStaleInk(true)}
               overlay={annotationLayer}
             />
           )}
 
-          {studioMode === 'explore' && (
+          {studioMode === 'explore' && lesson === null && (
             <MoleculeExplorer
               locale={locale}
               presentMode={presentMode}
@@ -1210,7 +1280,33 @@ export const App: React.FC = () => {
               initialCid={exploreShareState.cid}
               initialBundled={exploreShareState.bundled}
               onShareStateChange={setExploreShareState}
+              onSwitchToChirality={() => navigateToStudio('explore', 'chirality')}
               onOpenTrajectory={(text, title) => loadIrcTrajectoryText(text, title, true)}
+              onViewportChange={() => clearStaleInk(true)}
+              overlay={annotationLayer}
+            />
+          )}
+
+          {studioMode === 'explore' && lesson === 'chirality' && (
+            <ChiralityLab
+              locale={locale}
+              presentMode={presentMode}
+              drawingActive={drawMode}
+              initialState={chiralityState}
+              onStateChange={setChiralityState}
+              onSwitchToExplorer={() => navigateToStudio('explore', null)}
+              onOpenSn2Lesson={() => {
+                setReactionId('sn2-walden');
+                setSn2Recipe({ substrate: 'secbutyl', leaving: 'Br', nucleophile: 'OH' });
+                setT(1);
+                setUndoT(null);
+                setBlockedRecoilNotice(false);
+                setSn2EndOn(false);
+                setCameraPreset('default');
+                setIrcError(null);
+                setShowVdw(false);
+                navigateToStudio('reactions', null);
+              }}
               onViewportChange={() => clearStaleInk(true)}
               overlay={annotationLayer}
             />

@@ -322,4 +322,130 @@ test.describe('Stereon 3D v1.0 Production E2E Suite', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('v1.1 Chirality & Mirror Lab: keeps 4 top-level tabs, proves E achiral vs G chiral, meso poses, and Guided CIP', async ({
+    page
+  }) => {
+    const errors = trackRuntimeErrors(page);
+    await page.goto('/?mode=explore&lesson=chirality&lang=vi');
+
+    // Strictly 4 top-level studio tabs (no nav explosion)
+    await expect(page.locator('.studio-switcher .index-link')).toHaveCount(4);
+    await expect(page.locator('.three-canvas-host canvas')).toHaveCount(1);
+
+    // Default sample G (sec-butylbenzene): non-superimposable chiral
+    await expect(page.locator('.monograph-rail')).toContainText('Không chồng khít');
+    await expect(page.locator('.monograph-rail')).toContainText('+1.000000');
+
+    // Guided CIP view mounts priority badges 1..4
+    await page.getByRole('button', { name: 'Soi CIP (1→2→3)' }).click();
+    await expect(page.locator('.cip-priority-badge')).toHaveCount(4);
+    await expect(page).toHaveURL(/cip=1/);
+
+    // Switch to Compound E (tert-butylbenzene): superimposable 0.000 Å & CIP button disabled
+    await page.getByRole('button', { name: 'E: t-BuPh' }).click();
+    await expect(page.locator('.monograph-rail')).toContainText('Chồng khít');
+    await expect(page.locator('.monograph-rail')).toContainText('0.000 Å');
+    await expect(page.getByRole('button', { name: 'Soi CIP (1→2→3)' })).toBeDisabled();
+
+    // Switch to Meso 2,3-dichlorobutane: both anti and eclipsed superimpose at 0.000 Å
+    await page.getByRole('button', { name: 'Meso 2,3-Cl₂' }).click();
+    await expect(page.locator('.monograph-rail')).toContainText('0.000 Å');
+    await page.getByRole('button', { name: 'Che khuất (gương σ)' }).click();
+    await expect(page).toHaveURL(/pose=eclipsed/);
+    await expect(page.locator('.monograph-rail')).toContainText('0.000 Å');
+
+    expect(errors).toEqual([]);
+  });
+
+  test('v1.2 Octahedral CFT, VSEPR Hybridization, and Crystal Enrichments (BCC, ZnS, CaF2, FCC voids)', async ({
+    page
+  }) => {
+    const errors = trackRuntimeErrors(page);
+
+    // Octahedral CFT: HS [Fe(H2O)6]2+ (4.90 BM) -> LS [Fe(CN)6]4- (0.00 BM) -> Cu2+ Jahn-Teller
+    await page.goto('/?mode=vsepr&lesson=field&lang=en');
+    await expect(page.locator('.studio-switcher .index-link')).toHaveCount(4);
+    await expect(page.locator('.monograph-rail')).toContainText('4.90 BM');
+    await expect(page.locator('.monograph-rail')).toContainText('-0.4 Δₒ');
+
+    await page.getByRole('button', { name: '[Fe(CN)₆]⁴⁻ (LS)' }).click();
+    await expect(page.locator('.monograph-rail')).toContainText('0.00 BM');
+    await expect(page.locator('.monograph-rail')).toContainText('-2.4 Δₒ');
+
+    await page.getByRole('button', { name: 'Cu²⁺ (d⁹ Jahn–Teller)' }).click();
+    await expect(page.locator('#jt-elongation-slider')).toBeVisible();
+    await expect(page.locator('.monograph-rail')).toContainText('Tetragonal D₄h Splitting');
+    await expect(page).toHaveURL(/complex=cu-jt/);
+
+    // Switch back to VSEPR & enable Hybridization + pi on CO2, verify disabled on SF6
+    await page.getByRole('button', { name: 'VSEPR & Hybrids' }).click();
+    await page.getByRole('button', { name: 'CO₂', exact: true }).click();
+    await page.getByRole('button', { name: 'Hybrids + π' }).click();
+    await expect(page.locator('.monograph-rail')).toContainText('orthogonal π systems');
+    await expect(page).toHaveURL(/hybrid=1/);
+
+    await page.getByRole('button', { name: 'SF₆', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Hybrids + π' })).toBeDisabled();
+
+    // Crystals: BCC, ZnS, CaF2, and FCC interstitial voids
+    await page.goto('/?mode=crystals&crystal=caf2&lang=en');
+    await expect(page.locator('.monograph-rail')).toContainText('4 CaF₂');
+    await expect(page.locator('.monograph-rail')).toContainText('62.63%');
+    await page.getByRole('button', { name: 'α-Fe (BCC)' }).click();
+    await expect(page.locator('.monograph-rail')).toContainText('68.02%');
+    await page.getByRole('button', { name: 'ZnS (Sphalerite)' }).click();
+    await expect(page.locator('.monograph-rail')).toContainText('74.89%');
+
+    await page.goto('/?mode=crystals&crystal=fcc&voids=both&lang=en');
+    await expect(page.getByRole('button', { name: 'Voids: Oct + Tet' })).toBeVisible();
+    await expect(page.locator('.monograph-rail')).toContainText('4 Cu');
+
+    expect(errors).toEqual([]);
+  });
+
+  test('v1.3 Adamantane 3D Pathway (A -> B -> C -> D) and direct Diamond cage handoff + mobile check', async ({
+    page
+  }) => {
+    const errors = trackRuntimeErrors(page);
+    await page.goto('/?mode=reactions&lesson=pathway&step=A&lang=vi');
+
+    await expect(page.locator('.studio-switcher .index-link')).toHaveCount(4);
+    await expect(page.locator('.float-equation')).toContainText('2 C₅H₆');
+
+    await page.getByRole('button', { name: 'Tiếp' }).click();
+    await expect(page).toHaveURL(/step=B/);
+    await expect(page.locator('.float-equation')).toContainText('endo-Dicyclopentadiene');
+
+    await page.getByRole('button', { name: 'Tiếp' }).click();
+    await expect(page).toHaveURL(/step=C/);
+    await expect(page.locator('.float-equation')).toContainText('endo-Tetrahydrodicyclopentadiene');
+
+    await page.getByRole('button', { name: 'Tiếp' }).click();
+    await expect(page).toHaveURL(/step=D/);
+    await expect(page.locator('.float-equation')).toContainText('Adamantane');
+
+    // Direct jump from Stage D to Diamond -> Adamantane cage
+    await page.getByRole('button', { name: 'Mở khung Adamantane trong mạng Kim cương' }).click();
+    await expect(page).toHaveURL(/mode=crystals.*crystal=diamond.*cage=1/);
+    await expect(page.locator('.cage-callout')).toContainText('C₁₀H₁₆');
+
+    // Verify all 3 new lessons have zero horizontal overflow on 390x844 mobile viewport
+    await page.setViewportSize({ width: 390, height: 844 });
+    for (const url of [
+      '/?mode=explore&lesson=chirality&lang=vi',
+      '/?mode=vsepr&lesson=field&lang=vi',
+      '/?mode=reactions&lesson=pathway&step=B&lang=vi'
+    ]) {
+      await page.goto(url);
+      await expect(page.locator('.three-canvas-host canvas')).toHaveCount(1);
+      const overflow = await page.evaluate(() => ({
+        scrollW: document.documentElement.scrollWidth,
+        innerW: window.innerWidth
+      }));
+      expect(overflow.scrollW).toBeLessThanOrEqual(overflow.innerW);
+    }
+
+    expect(errors).toEqual([]);
+  });
 });

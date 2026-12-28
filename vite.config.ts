@@ -111,6 +111,7 @@ export default defineConfig({
     host: '127.0.0.1'
   },
   build: {
+    manifest: true,
     rollupOptions: {
       output: {
         manualChunks: {
