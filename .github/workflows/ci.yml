@@ -37,7 +37,7 @@ jobs:
             let total = 0;
             for (const file of visited) {
               if (!file.endsWith(".js")) continue;
-              if (/ChiralityLab|CrystalFieldLab|PathwayStudio/.test(file)) {
+              if (/ChiralityLab|CrystalFieldLab|PathwayStudio|ConformationLab/.test(file)) {
                 throw new Error("Lazy lesson chunk leaked into eager graph: " + file);
               }
               const gz = zlib.gzipSync(fs.readFileSync("dist/" + file)).length;

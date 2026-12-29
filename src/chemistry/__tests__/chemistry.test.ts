@@ -89,6 +89,20 @@ import {
   verifyEndoOrientation
 } from '../adamantanePathway';
 import { getQuestionsByTopic, SELF_CHECK_QUESTIONS } from '../selfChecks';
+import {
+  buildButaneConformation,
+  buildE2Conformation,
+  butaneQualitativeEnergy,
+  evaluateButaneChallenge,
+  projectNewmanSpokes,
+  wrapSigned180
+} from '../conformations';
+import {
+  finishTorsionDrag,
+  moveTorsionDrag,
+  startTorsionDrag
+} from '../../components/torsionDrag';
+import { signedDihedralDeg } from '../math';
 import { BUNDLED_MOLECULES, findBundledMolecule } from '../bundledMolecules';
 import { buildCacheKey } from '../moleculeCache';
 import { parseLessonStateFromSearch, serializeLessonStateToSearch } from '../../lessonState';
@@ -744,7 +758,8 @@ describe('IRC multi-frame XYZ & Molecule Explorer parser integrity', () => {
       chirality: { sample: 'sec-butylbenzene', config: 'R', pose: 'anti', cip: false, center: 0 },
       field: { geometry: 'oh', complex: 'fe-h2o-2', orbital: 'z2', elongation: 0 },
       pathwayRoute: 'schleyer',
-      pathwayStep: 'A'
+      pathwayStep: 'A',
+      conformation: { sample: 'butane', phi: 60, challenge: 'none' }
     });
     const parsedRxn = parseLessonStateFromSearch(rxnSearch);
     expect(parsedRxn.mode).toBe('reactions');
@@ -1296,5 +1311,156 @@ describe('v1.1–v1.3 Olympiad Scientific & Engineering Invariants', () => {
     const mcBenz = parseLessonStateFromSearch('?mode=vsepr&mc=benzene');
     expect(mcBenz.vsepr.multiCenter).toBe('benzene');
     expect(serializeLessonStateToSearch(mcBenz)).toContain('mc=benzene');
+  });
+
+  it('v3.0 Conformation Lab: IUPAC signed dihedral, 0..359° rigid invariants, exact 6 extrema, 3D-matched Newman, E2 handoff, drag, and spoiler-free URLs', () => {
+    // 1. Independent IUPAC Gold Book T06406 right-handed torsion convention (sighting down B -> C along -z)
+    expect(signedDihedralDeg([0, 1, 0], [0, 0, 0], [0, 0, -1], [1, 0, -1])).toBeCloseTo(90, 6);
+    expect(signedDihedralDeg([0, 1, 0], [0, 0, 0], [0, 0, -1], [-1, 0, -1])).toBeCloseTo(-90, 6);
+    expect(signedDihedralDeg([0, 1, 0], [0, 0, 0], [0, 0, -1], [0, 1, -1])).toBeCloseTo(0, 6);
+    expect(signedDihedralDeg([0, 1, 0], [0, 0, 0], [0, 0, -1], [0, -1, -1])).toBeCloseTo(180, 6);
+    // Rejects degenerate collinear/zero-length axes
+    expect(Number.isNaN(signedDihedralDeg([0, 0, 0], [0, 0, 0], [1, 0, 0], [1, 1, 0]))).toBe(true);
+    expect(Number.isNaN(signedDihedralDeg([0, 0, 0], [1, 0, 0], [2, 0, 0], [2, 1, 0]))).toBe(true);
+
+    // 2. Butane full 0..359° sweep: rigid fragment distances invariant < 1e-6 Å, C2-C3 = 1.54 Å, exact IUPAC signed dihedral
+    const but0 = buildButaneConformation(0);
+    const butRefDist = new Map<string, number>();
+    for (const b of but0.bonds) {
+      const pa = but0.atoms.find((a) => a.id === b.from)!.pos;
+      const pb = but0.atoms.find((a) => a.id === b.to)!.pos;
+      butRefDist.set(b.id, distance3(pa, pb));
+    }
+    expect(butRefDist.get('b_c2c3')).toBeCloseTo(1.54, 6);
+
+    for (let deg = 0; deg < 360; deg++) {
+      const conf = buildButaneConformation(deg);
+      const posMap = new Map(conf.atoms.map((a) => [a.id, a.pos]));
+      for (const b of conf.bonds) {
+        const d = distance3(posMap.get(b.from)!, posMap.get(b.to)!);
+        expect(Math.abs(d - butRefDist.get(b.id)!)).toBeLessThan(1e-6);
+      }
+      const expectedSigned = wrapSigned180(deg);
+      const diff = Math.abs(conf.signedPhi - expectedSigned);
+      expect(Math.min(diff, 360 - diff)).toBeLessThan(1e-4);
+    }
+
+    // Independent Newman screen-space check: butane +60° -> me2 at -90° (12 o'clock), me3 at -30° (2 o'clock, +60° CW)
+    const but60Newman = projectNewmanSpokes('butane', buildButaneConformation(60).atoms);
+    expect(but60Newman.front.find((s) => s.id === 'me2')!.angleDeg).toBeCloseTo(-90, 4);
+    expect(but60Newman.rear.find((s) => s.id === 'me3')!.angleDeg).toBeCloseTo(-30, 4);
+
+    // 3. Butane qualitative energy: periodic continuity, symmetry, ordering, and exact 6 extrema at 0/60/120/180/240/300°
+    expect(butaneQualitativeEnergy(0)).toBeCloseTo(butaneQualitativeEnergy(360), 9);
+    for (let deg = 1; deg < 180; deg++) {
+      expect(butaneQualitativeEnergy(deg)).toBeCloseTo(butaneQualitativeEnergy(360 - deg), 9);
+    }
+    expect(butaneQualitativeEnergy(180)).toBeLessThan(butaneQualitativeEnergy(60));
+    expect(butaneQualitativeEnergy(60)).toBeLessThan(butaneQualitativeEnergy(120));
+    expect(butaneQualitativeEnergy(120)).toBeLessThan(butaneQualitativeEnergy(0));
+
+    const minAngles: number[] = [];
+    const maxAngles: number[] = [];
+    for (let deg = 0; deg < 360; deg++) {
+      const prev = butaneQualitativeEnergy((deg + 359) % 360);
+      const cur = butaneQualitativeEnergy(deg);
+      const next = butaneQualitativeEnergy((deg + 1) % 360);
+      if (cur <= prev && cur < next) minAngles.push(deg);
+      if (cur >= prev && cur > next) maxAngles.push(deg);
+    }
+    expect(minAngles).toEqual([60, 180, 300]);
+    expect(maxAngles).toEqual([0, 120, 240]);
+
+    expect(evaluateButaneChallenge('lowest', 172)).toBe(true);
+    expect(evaluateButaneChallenge('lowest', 188)).toBe(true);
+    expect(evaluateButaneChallenge('lowest', 171)).toBe(false);
+    expect(evaluateButaneChallenge('highest', 8)).toBe(true);
+    expect(evaluateButaneChallenge('highest', 352)).toBe(true);
+    expect(evaluateButaneChallenge('highest', 9)).toBe(false);
+
+    // 4. E2 0..359° sweep: rigid invariants, preserved C2 stereochemistry, exact zero-jump 180° handoff, Newman 180° methyls!
+    const e2Can = buildE2Conformation(180);
+    const e2Newman = projectNewmanSpokes('e2', e2Can.atoms);
+    const me2Ang = e2Newman.front.find((s) => s.id === 'me2')!.angleDeg;
+    const me3Ang = e2Newman.rear.find((s) => s.id === 'me3')!.angleDeg;
+    const meSep = Math.abs(((me3Ang - me2Ang + 540) % 360) - 180);
+    expect(meSep).toBeCloseTo(180, 1); // me2 and me3 are exact 180° anti in solved E2 Newman projection!
+    expect(e2Newman.front.find((s) => s.id === 'br')!.angleDeg).toBeCloseTo(90, 4);
+    expect(e2Newman.rear.find((s) => s.id === 'h_beta')!.angleDeg).toBeCloseTo(-90, 4);
+
+    const e2RefDist = new Map<string, number>();
+    for (const b of e2Can.bonds) {
+      const pa = e2Can.atoms.find((a) => a.id === b.from)!.pos;
+      const pb = e2Can.atoms.find((a) => a.id === b.to)!.pos;
+      e2RefDist.set(b.id, distance3(pa, pb));
+    }
+    // Exact zero-jump handoff to canonical e2Antiperiplanar t=0
+    for (const a of e2Can.atoms) {
+      const orig = e2Antiperiplanar.atoms.find((x) => x.id === a.id)!.pos(0);
+      expect(distance3(a.pos, orig)).toBeLessThan(1e-12);
+    }
+
+    const canPosMap = new Map(e2Can.atoms.map((a) => [a.id, a.pos]));
+    const refC2Hand = cipHandedness(
+      canPosMap.get('c2')!,
+      canPosMap.get('br')!,
+      canPosMap.get('c3')!,
+      canPosMap.get('me2')!,
+      canPosMap.get('h2')!
+    );
+
+    let sawAltH = false;
+    for (let deg = 0; deg < 360; deg++) {
+      const c = buildE2Conformation(deg);
+      const pm = new Map(c.atoms.map((a) => [a.id, a.pos]));
+      for (const b of c.bonds) {
+        expect(Math.abs(distance3(pm.get(b.from)!, pm.get(b.to)!) - e2RefDist.get(b.id)!)).toBeLessThan(1e-6);
+      }
+      expect(
+        cipHandedness(pm.get('c2')!, pm.get('br')!, pm.get('c3')!, pm.get('me2')!, pm.get('h2')!)
+      ).toBe(refC2Hand);
+      if (c.alignment.altHAntiAligned) sawAltH = true;
+    }
+    expect(sawAltH).toBe(true);
+    expect(buildE2Conformation(180).alignment.alignedForE).toBe(true);
+    expect(buildE2Conformation(172).alignment.alignedForE).toBe(true);
+    expect(buildE2Conformation(188).alignment.alignedForE).toBe(true);
+    expect(buildE2Conformation(171).alignment.alignedForE).toBe(false);
+    expect(buildE2Conformation(189).alignment.alignedForE).toBe(false);
+    expect(buildE2Conformation(0).alignment.alignedForE).toBe(false);
+    expect(buildE2Conformation(0).alignment.synAligned).toBe(true);
+
+    // 5. Angular drag state machine: continuous wraparound across +-PI seam, 60° detents, cancel & Undo
+    let drag = startTorsionDrag(350, 100, 100, 180, 100, 1);
+    drag = moveTorsionDrag(drag, 175, 130, false); // clockwise across 360->0 wrap
+    expect(drag.currentPhi).toBeLessThan(30);
+    const committed = finishTorsionDrag(drag, false);
+    expect(committed.kind).toBe('commit');
+    if (committed.kind === 'commit') {
+      expect(committed.previousPhi).toBe(350);
+    }
+    const cancelled = finishTorsionDrag(drag, true);
+    expect(cancelled).toEqual({ kind: 'cancel', restorePhi: 350 });
+
+    // 6. URL contract: free round-trip vs spoiler-free challenge URLs (neutral challenge=e2 + legacy anti alias)
+    const freeState = parseLessonStateFromSearch('?mode=reactions&lesson=conformation&sample=butane&phi=60&lang=vi');
+    expect(freeState.lesson).toBe('conformation');
+    expect(freeState.conformation).toEqual({ sample: 'butane', phi: 60, challenge: 'none' });
+    expect(serializeLessonStateToSearch(freeState)).toContain('lesson=conformation&sample=butane&phi=60');
+
+    // Challenge URL MUST ignore incoming phi=180 and omit phi on serialization!
+    const chState = parseLessonStateFromSearch('?mode=reactions&lesson=conformation&sample=butane&challenge=lowest&phi=180&lang=vi');
+    expect(chState.conformation).toEqual({ sample: 'butane', phi: 25, challenge: 'lowest' });
+    const chUrl = serializeLessonStateToSearch(chState);
+    expect(chUrl).toContain('lesson=conformation&sample=butane&challenge=lowest');
+    expect(chUrl).not.toContain('phi=');
+
+    const e2Ch = parseLessonStateFromSearch('?mode=reactions&lesson=conformation&sample=e2&challenge=e2&phi=180&lang=en');
+    expect(e2Ch.conformation).toEqual({ sample: 'e2', phi: 90, challenge: 'e2' });
+    expect(serializeLessonStateToSearch(e2Ch)).toContain('challenge=e2');
+    expect(serializeLessonStateToSearch(e2Ch)).not.toContain('phi=');
+
+    const legacyAnti = parseLessonStateFromSearch('?mode=reactions&lesson=conformation&sample=e2&challenge=anti&lang=vi');
+    expect(legacyAnti.conformation.challenge).toBe('e2');
   });
 });

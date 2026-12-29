@@ -11,7 +11,16 @@ import type { Locale } from './i18n';
 import type { CameraPreset } from './components/MoleculeViewer3D';
 
 export type StudioMode = 'reactions' | 'vsepr' | 'crystals' | 'explore';
-export type LessonId = 'chirality' | 'field' | 'pathway' | null;
+export type LessonId = 'chirality' | 'field' | 'pathway' | 'conformation' | null;
+
+export type ConformationSampleUrlId = 'butane' | 'e2';
+export type ConformationChallengeUrlId = 'none' | 'lowest' | 'highest' | 'e2';
+
+export interface ConformationUrlState {
+  sample: ConformationSampleUrlId;
+  phi: number;
+  challenge: ConformationChallengeUrlId;
+}
 
 export type CrystalId = 'nacl' | 'cscl' | 'diamond' | 'fcc' | 'bcc' | 'zns' | 'caf2' | 'hcp';
 export type FccVoidMode = 'none' | 'oct' | 'tet' | 'both';
@@ -92,6 +101,7 @@ export interface LessonUrlState {
   field: CrystalFieldUrlState;
   pathwayRoute: PathwayRouteId;
   pathwayStep: PathwayStepId;
+  conformation: ConformationUrlState;
 }
 
 function parseBoolParam(params: URLSearchParams, key: string, fallback: boolean): boolean {
@@ -154,6 +164,7 @@ function parseLessonForMode(mode: StudioMode, rawLesson: string | null): LessonI
   if (mode === 'explore' && rawLesson === 'chirality') return 'chirality';
   if (mode === 'vsepr' && rawLesson === 'field') return 'field';
   if (mode === 'reactions' && rawLesson === 'pathway') return 'pathway';
+  if (mode === 'reactions' && rawLesson === 'conformation') return 'conformation';
   return null;
 }
 
@@ -296,6 +307,37 @@ export function parseLessonStateFromSearch(search: string): LessonUrlState {
   const pathwayStep: PathwayStepId =
     stepRaw === 'A' || stepRaw === 'B' || stepRaw === 'C' || stepRaw === 'D' ? stepRaw : 'A';
 
+  // v3.0 Conformation & Newman challenge state
+  const chRaw = params.get('challenge');
+  const confChallenge: ConformationChallengeUrlId =
+    chRaw === 'lowest' || chRaw === 'highest'
+      ? chRaw
+      : chRaw === 'e2' || chRaw === 'anti'
+        ? 'e2'
+        : 'none';
+  let confSample: ConformationSampleUrlId =
+    params.get('sample') === 'e2' ? 'e2' : 'butane';
+  if (confChallenge === 'lowest' || confChallenge === 'highest') {
+    confSample = 'butane';
+  } else if (confChallenge === 'e2') {
+    confSample = 'e2';
+  }
+  const phiRaw = params.get('phi');
+  const parsedPhi = phiRaw !== null ? Number(phiRaw) : Number.NaN;
+  const defaultFreePhi = confSample === 'e2' ? 90 : 60;
+  const normalizedPhi = Number.isFinite(parsedPhi)
+    ? (((parsedPhi % 360) + 360) % 360)
+    : defaultFreePhi;
+  // Challenge links always open at their unsolved starting angle, ignoring any incoming phi!
+  const confPhi =
+    confChallenge === 'lowest'
+      ? 25
+      : confChallenge === 'highest'
+        ? 135
+        : confChallenge === 'e2'
+          ? 90
+          : normalizedPhi;
+
   return {
     mode,
     lesson,
@@ -319,7 +361,8 @@ export function parseLessonStateFromSearch(search: string): LessonUrlState {
     chirality: { sample, config, pose, cip, center },
     field: { geometry, complex, orbital, elongation },
     pathwayRoute,
-    pathwayStep
+    pathwayStep,
+    conformation: { sample: confSample, phi: confPhi, challenge: confChallenge }
   };
 }
 
@@ -338,6 +381,22 @@ export function serializeLessonStateToSearch(state: LessonUrlState): string {
       }
       if (state.pathwayRoute !== 'custom') {
         params.set('step', state.pathwayStep);
+      }
+    } else if (validLesson === 'conformation') {
+      params.set('lesson', 'conformation');
+      const effSample: ConformationSampleUrlId =
+        state.conformation.challenge === 'e2'
+          ? 'e2'
+          : state.conformation.challenge === 'lowest' || state.conformation.challenge === 'highest'
+            ? 'butane'
+            : state.conformation.sample;
+      params.set('sample', effSample);
+      if (state.conformation.challenge !== 'none') {
+        // Challenge URLs intentionally omit phi so shared links always open unsolved!
+        params.set('challenge', state.conformation.challenge);
+      } else {
+        const cleanPhi = Math.round(((state.conformation.phi % 360) + 360) % 360) % 360;
+        params.set('phi', String(cleanPhi));
       }
     } else {
       params.set('rxn', state.rxnId);

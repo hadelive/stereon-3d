@@ -29,6 +29,7 @@ interface PathwayStudioProps {
   onRouteChange?: (route: PathwayRouteId) => void;
   onStepChange?: (step: PathwayStepId) => void;
   onSwitchToMechanisms: () => void;
+  onSwitchToConformations?: () => void;
   onOpenDiamondCage: () => void;
   onViewportChange?: () => void;
   overlay?: React.ReactNode;
@@ -95,6 +96,7 @@ export const PathwayStudio: React.FC<PathwayStudioProps> = ({
   onRouteChange,
   onStepChange,
   onSwitchToMechanisms,
+  onSwitchToConformations,
   onOpenDiamondCage,
   onViewportChange,
   overlay
@@ -620,6 +622,12 @@ export const PathwayStudio: React.FC<PathwayStudioProps> = ({
               <button type="button" className="float-tab" onClick={onSwitchToMechanisms}>
                 <span>{locale === 'vi' ? 'Cơ chế 3D' : 'Mechanisms'}</span>
               </button>
+              {onSwitchToConformations && (
+                <button type="button" className="float-tab" onClick={onSwitchToConformations}>
+                  <span className="index-num">NEWMAN</span>
+                  <span>{locale === 'vi' ? 'Cấu dạng 3D' : 'Conformations'}</span>
+                </button>
+              )}
               <button type="button" className="float-tab is-active" aria-current="page">
                 <span>{locale === 'vi' ? 'Sơ đồ chuyển hoá 3D' : '3D Pathway Scheme'}</span>
               </button>

@@ -114,6 +114,65 @@ export function dihedralDeg(a: Vec3, b: Vec3, c: Vec3, d: Vec3): number {
 }
 
 /**
+ * Exact IUPAC Gold Book (T06406) signed dihedral/torsion angle A-B-C-D in (-180, 180].
+ * Sighting down B -> C (into the screen), clockwise rotation from B->A to C->D is positive.
+ * Explicitly returns NaN when the central axis B-C or either perpendicular projection is degenerate.
+ */
+export function signedDihedralDeg(a: Vec3, b: Vec3, c: Vec3, d: Vec3): number {
+  const b2 = subVec3(c, b);
+  const b2Len = lenVec3(b2);
+  if (b2Len < 1e-6) return Number.NaN;
+  const b2Hat: Vec3 = [b2[0] / b2Len, b2[1] / b2Len, b2[2] / b2Len];
+
+  const u = subVec3(a, b);
+  const v = subVec3(d, c);
+  const uDot = dotVec3(u, b2Hat);
+  const vDot = dotVec3(v, b2Hat);
+  const uPerp: Vec3 = [u[0] - uDot * b2Hat[0], u[1] - uDot * b2Hat[1], u[2] - uDot * b2Hat[2]];
+  const vPerp: Vec3 = [v[0] - vDot * b2Hat[0], v[1] - vDot * b2Hat[1], v[2] - vDot * b2Hat[2]];
+
+  const uLen = lenVec3(uPerp);
+  const vLen = lenVec3(vPerp);
+  if (uLen < 1e-6 || vLen < 1e-6) return Number.NaN;
+
+  const uHat: Vec3 = [uPerp[0] / uLen, uPerp[1] / uLen, uPerp[2] / uLen];
+  const vHat: Vec3 = [vPerp[0] / vLen, vPerp[1] / vLen, vPerp[2] / vLen];
+
+  const x = dotVec3(uHat, vHat);
+  const y = dotVec3(crossVec3(uHat, vHat), b2Hat);
+  const deg = (Math.atan2(y, x) * 180) / Math.PI;
+  if (!Number.isFinite(deg)) return Number.NaN;
+  return deg <= -180 + 1e-9 ? 180 : deg;
+}
+
+/**
+ * Exact Rodrigues rigid-body rotation of `point` around a line through `origin`
+ * along unit vector `axisUnit` by `angleRad` (right-hand rule, det R = +1).
+ */
+export function rotateAroundAxis(
+  point: Vec3,
+  origin: Vec3,
+  axisUnit: Vec3,
+  angleRad: number
+): Vec3 {
+  const px = point[0] - origin[0];
+  const py = point[1] - origin[1];
+  const pz = point[2] - origin[2];
+  const [kx, ky, kz] = axisUnit;
+  const cosA = Math.cos(angleRad);
+  const sinA = Math.sin(angleRad);
+  const dot = kx * px + ky * py + kz * pz;
+  const cx = ky * pz - kz * py;
+  const cy = kz * px - kx * pz;
+  const cz = kx * py - ky * px;
+  return [
+    origin[0] + px * cosA + cx * sinA + kx * dot * (1 - cosA),
+    origin[1] + py * cosA + cy * sinA + ky * dot * (1 - cosA),
+    origin[2] + pz * cosA + cz * sinA + kz * dot * (1 - cosA)
+  ];
+}
+
+/**
  * Exact Cahn-Ingold-Prelog (R/S) stereocenter handedness from 3D coordinates.
  * Pass the 4 substituent positions in strictly decreasing CIP priority order (p1 > p2 > p3 > p4).
  * Standard right-handed Cartesian basis:

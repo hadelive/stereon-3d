@@ -534,4 +534,100 @@ test.describe('Stereon 3D v1.0 Production E2E Suite', () => {
     await expect(page.locator('.studio-switcher .index-link')).toHaveCount(4);
     expect(errors).toEqual([]);
   });
+
+  test('v3.0 Conformation Lab: Butane spoiler-free challenge, clockwise 3D drag + Undo, ArrowRight escape, energy right-edge, Make E2 Happen unlock, and Presenter 1024x768 non-overlap', async ({
+    page
+  }) => {
+    const errors = trackRuntimeErrors(page);
+
+    // 1. Opening Butane lowest-energy challenge with spoiled phi=180 MUST reset to unsolved +25.0° with hidden energy curve
+    await page.goto('/?mode=reactions&lesson=conformation&sample=butane&challenge=lowest&phi=180&lang=vi');
+    await expect(page.locator('.studio-switcher .index-link')).toHaveCount(4);
+    await expect(page.locator('.three-canvas-host canvas')).toHaveCount(1);
+    await expect(page.locator('.float-equation')).toContainText('+25.0°');
+    await expect(page.locator('.butane-energy-svg')).toHaveCount(0);
+    await expect(page.locator('.stage-cue-pill--solved')).toHaveCount(0);
+
+    // Real clockwise pointer drag on the 3D circular torsion knob MUST increase phi (knob moves clockwise WITH pointer!)
+    const knob = page.locator('.torsion-drag-knob');
+    await expect(knob).toBeVisible();
+    const kBox = await knob.boundingBox();
+    expect(kBox).not.toBeNull();
+    const kx = kBox!.x + kBox!.width / 2;
+    const ky = kBox!.y + kBox!.height / 2;
+    await page.mouse.move(kx, ky);
+    await page.mouse.down();
+    await page.mouse.move(kx + 45, ky + 55, { steps: 8 });
+    await page.mouse.up();
+
+    const afterDragText = (await page.locator('.ruler-coord-val').textContent()) ?? '';
+    const afterDragDeg = parseFloat(afterDragText);
+    expect(afterDragDeg).toBeGreaterThan(35);
+
+    // Clicking Undo genuinely restores pre-drag +25.0°!
+    await page.getByRole('button', { name: 'Hoàn tác' }).click();
+    await expect(page.locator('.float-equation')).toContainText('+25.0°');
+
+    // Rotate to 180° via accessible slider -> solves challenge, reveals qualitative energy curve with intact right endpoint
+    const slider = page.locator('#torsion-angle-slider');
+    await slider.fill('180');
+    await expect(page.locator('.stage-cue-pill--solved')).toBeVisible();
+    await expect(page.locator('.butane-energy-svg')).toBeVisible();
+    const pathD = (await page.locator('.energy-curve-path').getAttribute('d')) ?? '';
+    expect(pathD.endsWith('L298.0,18.0')).toBe(true); // 360° lands on right edge (padL+innerW=298), NEVER slashes back to 22.0!
+    expect(page.url()).not.toContain('phi=');
+
+    // Keyboard ArrowRight after solving MUST advance freely (not get stuck snapping back to 180!)
+    await slider.focus();
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    const afterKeysVal = Number(await slider.inputValue());
+    expect(afterKeysVal).toBeGreaterThanOrEqual(190);
+    // Moving away from 180° honestly clears the live solved badge!
+    await expect(page.locator('.stage-cue-pill--solved')).toHaveCount(0);
+
+    // 2. Stage 2: Launch "Make E2 Happen" directly from existing E2 reaction (neutral spoiler-free challenge=e2)
+    await page.goto('/?mode=reactions&rxn=e2-antiperiplanar&lang=vi');
+    await page.getByRole('button', { name: 'Tự xoay phân tử' }).click();
+    await expect(page).toHaveURL(/lesson=conformation.*sample=e2.*challenge=e2/);
+    await expect(page.locator('.float-equation')).toContainText('→ ?');
+    await expect(page.locator('.float-equation')).toContainText('+90.0°');
+    await expect(page.locator('.newman-svg')).toBeVisible();
+
+    // Align designated Hβ to 180° -> unlocks E2 playback, reveals (E)-but-2-ene, and replaces tetrahedral Newman SVG during playback
+    await page.locator('#torsion-angle-slider').fill('180');
+    await expect(page.locator('.stage-cue-pill--solved')).toContainText('180°');
+    await expect(page.locator('.float-equation')).toContainText('(E)-but-2-ene');
+    const e2Slider = page.locator('#e2-progress-slider');
+    await expect(e2Slider).toBeVisible();
+    await e2Slider.fill('0.5');
+    await expect(page.locator('.newman-svg')).toHaveCount(0);
+
+    // 3. Mobile 390x844 & Projector 1024x768 Presenter Mode: zero overflow & zero overlap between challenge bar and toolbar
+    for (const vp of [
+      { width: 390, height: 844 },
+      { width: 1024, height: 768 }
+    ]) {
+      await page.setViewportSize(vp);
+      await page.goto('/?mode=reactions&lesson=conformation&sample=e2&challenge=e2&view=present&lang=vi');
+      await expect(page.locator('.three-canvas-host canvas')).toHaveCount(1);
+      const overflow = await page.evaluate(() => ({
+        scrollW: document.documentElement.scrollWidth,
+        innerW: window.innerWidth
+      }));
+      expect(overflow.scrollW).toBeLessThanOrEqual(overflow.innerW);
+
+      const boxCheck = await page.evaluate(() => {
+        const bar = document.querySelector('.presenter-challenge-bar')?.getBoundingClientRect();
+        const tb = document.querySelector('.stage-float-tr')?.getBoundingClientRect();
+        if (!bar || !tb) return { overlap: false };
+        const overlap =
+          bar.left < tb.right && bar.right > tb.left && bar.top < tb.bottom && bar.bottom > tb.top;
+        return { overlap };
+      });
+      expect(boxCheck.overlap).toBe(false);
+    }
+
+    expect(errors).toEqual([]);
+  });
 });

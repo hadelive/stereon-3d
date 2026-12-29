@@ -2807,3 +2807,272 @@
     height: 36px;
   }
 }
+
+/* ==========================================================================
+   v3.0 Conformation Lab, Angular Torsion Drag Ring & 3D Challenges
+   ========================================================================== */
+.torsion-drag-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 5;
+  overflow: visible;
+}
+
+.torsion-drag-ring {
+  pointer-events: none;
+}
+
+.torsion-drag-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 24px;
+  pointer-events: stroke;
+  cursor: grab;
+  touch-action: none;
+}
+
+.torsion-drag-hit:active {
+  cursor: grabbing;
+}
+
+.torsion-drag-track {
+  fill: none;
+  stroke: var(--border-ink);
+  stroke-width: 1.5px;
+  stroke-dasharray: 4 4;
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.torsion-drag-knob {
+  fill: var(--bg-rail);
+  stroke: var(--accent);
+  stroke-width: 2.2px;
+  pointer-events: all;
+  cursor: grab;
+  touch-action: none;
+}
+
+.torsion-drag-knob:active {
+  cursor: grabbing;
+}
+
+.torsion-drag-knob-core {
+  fill: var(--accent);
+  pointer-events: none;
+}
+
+.stage-cue-pill--solved {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border-color: var(--bond-forming);
+  color: var(--bond-forming);
+  background-color: var(--bg-rail);
+  font-weight: 600;
+}
+
+.conformation-toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+
+.challenge-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-canvas);
+}
+
+.challenge-card.is-solved {
+  border-color: var(--bond-forming);
+  background-color: var(--bg-recessed);
+}
+
+.challenge-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+}
+
+.challenge-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.challenge-hint-box {
+  padding: 8px 12px;
+  border-left: 2px solid var(--accent);
+  background-color: var(--bg-rail);
+  border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
+}
+
+.challenge-alt-note {
+  padding: 8px 12px;
+  border: 1px solid var(--accent);
+  background-color: var(--accent-soft);
+  color: var(--text-primary);
+  border-radius: var(--radius-xs);
+}
+
+.challenge-solved-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.newman-svg {
+  width: 100%;
+  max-width: 210px;
+  margin: 0 auto;
+  display: block;
+}
+
+.newman-rear-circle {
+  fill: var(--bg-canvas);
+  stroke: var(--border-ink);
+  stroke-width: 1.5;
+}
+
+.newman-spoke {
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.newman-spoke--front {
+  stroke: var(--text-primary);
+}
+
+.newman-spoke--front-accent {
+  stroke: var(--bond-forming);
+  stroke-width: 2.4;
+}
+
+.newman-spoke--rear {
+  stroke: var(--text-muted);
+}
+
+.newman-spoke--rear-accent {
+  stroke: var(--accent);
+  stroke-width: 2.4;
+}
+
+.newman-label {
+  font-size: 11px;
+  font-weight: 600;
+  fill: var(--text-secondary);
+}
+
+.newman-label--accent {
+  fill: var(--accent);
+}
+
+.newman-label--front-accent {
+  fill: var(--bond-forming);
+}
+
+.newman-center-dot {
+  fill: var(--text-primary);
+}
+
+.butane-energy-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.energy-qual-caption {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+.butane-energy-svg {
+  width: 100%;
+  display: block;
+  cursor: pointer;
+}
+
+.energy-axis {
+  stroke: var(--border-strong);
+  stroke-width: 1;
+}
+
+.energy-grid {
+  stroke: var(--border-subtle);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+}
+
+.energy-tick-text {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  fill: var(--text-muted);
+}
+
+.energy-curve-path {
+  fill: none;
+  stroke: var(--text-primary);
+  stroke-width: 2;
+}
+
+.energy-cursor-line {
+  stroke: var(--accent);
+  stroke-width: 1;
+  stroke-dasharray: 3 2;
+}
+
+.energy-cursor-dot {
+  fill: var(--accent);
+  stroke: var(--bg-rail);
+  stroke-width: 2;
+}
+
+.presenter-challenge-bar {
+  position: absolute;
+  bottom: 16px;
+  left: 20px;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  max-width: min(520px, calc(100% - 40px));
+  padding: 8px 12px;
+  border: 1px solid var(--border-ink);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-rail);
+  box-shadow: var(--shadow-subtle);
+  font-size: var(--text-xs);
+}
+
+@media (max-width: 1320px) {
+  .presenter-challenge-bar {
+    bottom: 60px;
+    left: 16px;
+    max-width: min(460px, calc(100% - 32px));
+  }
+}
+
+@media (max-width: 640px) {
+  .presenter-challenge-bar {
+    bottom: 60px;
+    left: 12px;
+    right: 12px;
+    max-width: none;
+  }
+}

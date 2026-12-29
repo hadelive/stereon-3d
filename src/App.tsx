@@ -43,6 +43,7 @@ import { Locale, REACTION_TRANSLATIONS, ReactionLocaleText, UI_STRINGS } from '.
 import { ENGLISH_REACTION_DETAILS } from './i18n/reactionDetails';
 import {
   ChiralityUrlState,
+  ConformationUrlState,
   CrystalFieldUrlState,
   FccVoidMode,
   LessonId,
@@ -66,6 +67,7 @@ const MoleculeExplorer = lazy(() =>
 const ChiralityLab = lazy(() => import('./components/ChiralityLab'));
 const CrystalFieldLab = lazy(() => import('./components/CrystalFieldLab'));
 const PathwayStudio = lazy(() => import('./components/PathwayStudio'));
+const ConformationLab = lazy(() => import('./components/ConformationLab'));
 const SelfCheckPanel = lazy(() => import('./components/SelfCheckPanel'));
 
 const DEFAULT_IRC_MECHANISM = parseMultiFrameXyzTrajectory(
@@ -139,6 +141,10 @@ export const App: React.FC = () => {
   const [fieldState, setFieldState] = useState<CrystalFieldUrlState>(initial.field);
   const [pathwayRoute, setPathwayRoute] = useState<PathwayRouteId>(initial.pathwayRoute);
   const [pathwayStep, setPathwayStep] = useState<PathwayStepId>(initial.pathwayStep);
+  const [conformationState, setConformationState] = useState<ConformationUrlState>(
+    initial.conformation
+  );
+  const [conformationNavNonce, setConformationNavNonce] = useState<number>(0);
   const [crystalNavNonce, setCrystalNavNonce] = useState<number>(0);
   const [shareToast, setShareToast] = useState<{ text: string; copied: boolean } | null>(null);
   const shareTimerRef = useRef<number>(0);
@@ -274,7 +280,8 @@ export const App: React.FC = () => {
         chirality: chiralityState,
         field: fieldState,
         pathwayRoute,
-        pathwayStep
+        pathwayStep,
+        conformation: conformationState
       }),
     [
       studioMode,
@@ -296,7 +303,8 @@ export const App: React.FC = () => {
       chiralityState,
       fieldState,
       pathwayRoute,
-      pathwayStep
+      pathwayStep,
+      conformationState
     ]
   );
 
@@ -852,6 +860,18 @@ export const App: React.FC = () => {
                     <button
                       type="button"
                       className="float-tab float-tab--pathway"
+                      onClick={() => {
+                        setConformationState({ sample: 'butane', phi: 60, challenge: 'none' });
+                        setConformationNavNonce((n) => n + 1);
+                        navigateToStudio('reactions', 'conformation');
+                      }}
+                    >
+                      <span className="index-num">NEWMAN</span>
+                      <span>{locale === 'vi' ? 'Cấu dạng 3D' : 'Conformations'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="float-tab float-tab--pathway"
                       onClick={() => navigateToStudio('reactions', 'pathway')}
                     >
                       <span className="index-num">3D</span>
@@ -862,6 +882,21 @@ export const App: React.FC = () => {
                   {presenterDihedral && (
                     <div className="stage-cue-row" role="status" aria-live="off">
                       <span className="stage-cue-pill mono-figure">{presenterDihedral}</span>
+                    </div>
+                  )}
+                  {!isIrcMode && baseReaction.id === 'e2-antiperiplanar' && !drawMode && (
+                    <div className="stage-cue-row">
+                      <button
+                        type="button"
+                        className="stage-cue-btn"
+                        onClick={() => {
+                          setConformationState({ sample: 'e2', phi: 90, challenge: 'e2' });
+                          setConformationNavNonce((n) => n + 1);
+                          navigateToStudio('reactions', 'conformation');
+                        }}
+                      >
+                        {locale === 'vi' ? 'Tự xoay phân tử' : 'Rotate Molecule Yourself'}
+                      </button>
                     </div>
                   )}
                   {isSn2Active && !selectedAtomId && !drawMode && (
@@ -1267,6 +1302,21 @@ export const App: React.FC = () => {
             </main>
           }
         >
+          {studioMode === 'reactions' && lesson === 'conformation' && (
+            <ConformationLab
+              key={conformationNavNonce}
+              locale={locale}
+              presentMode={presentMode}
+              drawingActive={drawMode}
+              initialState={conformationState}
+              onStateChange={setConformationState}
+              onSwitchToMechanisms={() => navigateToStudio('reactions', null)}
+              onSwitchToPathway={() => navigateToStudio('reactions', 'pathway')}
+              onViewportChange={() => clearStaleInk(true)}
+              overlay={annotationLayer}
+            />
+          )}
+
           {studioMode === 'reactions' && lesson === 'pathway' && (
             <PathwayStudio
               locale={locale}
@@ -1277,6 +1327,11 @@ export const App: React.FC = () => {
               onRouteChange={setPathwayRoute}
               onStepChange={setPathwayStep}
               onSwitchToMechanisms={() => navigateToStudio('reactions', null)}
+              onSwitchToConformations={() => {
+                setConformationState({ sample: 'butane', phi: 60, challenge: 'none' });
+                setConformationNavNonce((n) => n + 1);
+                navigateToStudio('reactions', 'conformation');
+              }}
               onOpenDiamondCage={() => {
                 setCrystalState({
                   crystalId: 'diamond',
