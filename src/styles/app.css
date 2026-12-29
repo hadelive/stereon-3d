@@ -57,6 +57,8 @@
   align-items: stretch;
   gap: 4px;
   min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
 .studio-switcher::-webkit-scrollbar {
@@ -2028,6 +2030,11 @@
 
   .index-link {
     padding: 0 8px;
+    font-size: var(--text-xs);
+  }
+
+  .share-btn-label {
+    display: none;
   }
 
   .studio-layout {

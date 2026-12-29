@@ -1181,7 +1181,7 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
                 <div className="compact-stats">
                   <div className="compact-stat">
                     <span className="compact-stat-key">{strings.hybridization}</span>
-                    <span className="compact-stat-val">{activeMultiModel.hybridLabel}</span>
+                    <span className="compact-stat-val">{activeMultiModel.hybridLabel[locale]}</span>
                   </div>
                   <div className="compact-stat">
                     <span className="compact-stat-key">{strings.bondAngle}</span>

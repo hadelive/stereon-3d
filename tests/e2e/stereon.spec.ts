@@ -330,6 +330,17 @@ test.describe('Stereon 3D v1.0 Production E2E Suite', () => {
       expect(overflow.scrollW).toBeLessThanOrEqual(overflow.innerW);
     }
 
+    // Projector 1024x768 Presenter Mode: masthead tabs must never overlap right-side action buttons
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await page.goto('/?mode=reactions&rxn=sn2-walden&sub=secbutyl&lang=vi&view=present');
+    const mastheadBoxes = await page.evaluate(() => {
+      const nav = document.querySelector('.studio-switcher')?.getBoundingClientRect();
+      const actions = document.querySelector('.masthead-actions')?.getBoundingClientRect();
+      return nav && actions ? { navRight: nav.right, actionsLeft: actions.left } : null;
+    });
+    expect(mastheadBoxes).not.toBeNull();
+    expect(mastheadBoxes!.navRight).toBeLessThanOrEqual(mastheadBoxes!.actionsLeft + 1);
+
     expect(errors).toEqual([]);
   });
 

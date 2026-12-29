@@ -240,7 +240,7 @@ export interface MultiCenterModel {
   id: 'ethene' | 'ethyne' | 'benzene';
   formula: string;
   title: Record<Locale, string>;
-  hybridLabel: string;
+  hybridLabel: Record<Locale, string>;
   angleText: string;
   atoms: MultiCenterAtom[];
   bonds: Array<{ a: number; b: number; order: 1 | 1.5 | 2 | 3 }>;
@@ -258,7 +258,7 @@ function buildMultiCenterModels(): Record<'ethene' | 'ethyne' | 'benzene', Multi
     id: 'ethene',
     formula: 'C₂H₄',
     title: { vi: 'Ethene (C₂H₄, sp² + 1 hệ π)', en: 'Ethene (C₂H₄, sp² + 1 π bond)' },
-    hybridLabel: 'sp² (C=C)',
+    hybridLabel: { vi: 'sp² (C=C)', en: 'sp² (C=C)' },
     angleText: '120.0°',
     atoms: [
       { element: 'C', pos: [-cc2 / 2, 0, 0], hybridM: 2, piAxes: [[0, 0, 1]] },
@@ -288,7 +288,7 @@ function buildMultiCenterModels(): Record<'ethene' | 'ethyne' | 'benzene', Multi
     id: 'ethyne',
     formula: 'C₂H₂',
     title: { vi: 'Ethyne (C₂H₂, sp + 2 hệ π trực giao)', en: 'Ethyne (C₂H₂, sp + 2 orthogonal π)' },
-    hybridLabel: 'sp (C≡C)',
+    hybridLabel: { vi: 'sp (C≡C)', en: 'sp (C≡C)' },
     angleText: '180.0°',
     atoms: [
       { element: 'C', pos: [-cc3 / 2, 0, 0], hybridM: 1, piAxes: [[0, 1, 0], [0, 0, 1]] },
@@ -334,7 +334,7 @@ function buildMultiCenterModels(): Record<'ethene' | 'ethyne' | 'benzene', Multi
     id: 'benzene',
     formula: 'C₆H₆',
     title: { vi: 'Benzene (C₆H₆, sp² + vòng π 6 tâm)', en: 'Benzene (C₆H₆, sp² + 6-center π ring)' },
-    hybridLabel: 'sp² (thơm / aromatic)',
+    hybridLabel: { vi: 'sp² (thơm)', en: 'sp² (aromatic)' },
     angleText: '120.0°',
     atoms: benzAtoms,
     bonds: benzBonds,
