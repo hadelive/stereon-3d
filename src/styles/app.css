@@ -154,8 +154,8 @@
 .studio-layout {
   flex: 1;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(336px, 384px);
-  min-height: calc(100vh - 52px);
+  grid-template-columns: minmax(0, 1fr) clamp(344px, 26.667vw, 384px);
+  min-height: calc(100dvh - 52px);
   max-width: 1920px;
   width: 100%;
   margin: 0 auto;
@@ -191,15 +191,29 @@
 /* Quiet floating top-left index & equation directly over daylight canvas */
 .stage-float-tl {
   position: absolute;
-  top: 16px;
+  top: 12px;
   left: 20px;
-  right: 480px;
+  right: 20px;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 8px;
+  gap: 4px;
   pointer-events: none;
   z-index: 9;
+}
+
+/* Quiet lower-left contextual cue dock (drag cue, blocked recoil, side-view recovery) */
+.stage-float-bl {
+  position: absolute;
+  bottom: 12px;
+  left: 20px;
+  max-width: calc(100% - 220px);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  pointer-events: none;
+  z-index: 6;
 }
 
 .float-index {
@@ -418,24 +432,22 @@
   font-size: 1.25rem;
 }
 
-/* Quiet floating top-right instrument strip */
-.stage-float-tr {
-  position: absolute;
-  top: 16px;
-  right: 20px;
-  display: inline-flex;
+/* Unified permanent bottom 3D tool dock (normal flow above ruler/controls across all 8 studios) */
+.stage-tools {
+  display: flex;
   align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  flex: none;
+  min-height: 44px;
   gap: 4px;
-  padding: 4px;
+  padding: 4px 16px;
   background-color: var(--bg-rail);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  box-shadow: var(--shadow-subtle);
-  z-index: 6;
+  border-top: 1px solid var(--border-subtle);
 }
 
-.stage-float-tr::-webkit-scrollbar {
-  display: none;
+.stage-tools .hud-btn {
+  height: 32px;
 }
 
 .stage-category {
@@ -512,7 +524,6 @@
   font-size: var(--text-xs);
   font-weight: 600;
   white-space: nowrap;
-  box-shadow: var(--shadow-subtle);
   opacity: 0;
   will-change: transform;
 }
@@ -916,13 +927,13 @@
 
 /* Precision micrometer reaction ruler at bottom of 3D stage */
 .ruler-dock {
-  padding: 16px 24px 20px;
+  padding: 8px 20px 12px;
   background-color: var(--bg-rail);
   border-top: 1px solid var(--border-subtle);
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  gap: 20px;
+  gap: 16px;
 }
 
 .ruler-controls {
@@ -1220,10 +1231,19 @@
 
 /* Right editorial monograph column */
 .monograph-rail {
+  background:
+    linear-gradient(var(--bg-rail) 30%, var(--bg-rail-clear)),
+    linear-gradient(var(--bg-rail-clear), var(--bg-rail) 70%) 0 100%,
+    radial-gradient(farthest-side at 50% 0, var(--scroll-shadow-top), var(--scroll-shadow-clear)),
+    radial-gradient(farthest-side at 50% 100%, var(--scroll-shadow-bottom), var(--scroll-shadow-clear)) 0 100%;
+  background-repeat: no-repeat;
   background-color: var(--bg-rail);
+  background-size: 100% 32px, 100% 32px, 100% 10px, 100% 12px;
+  background-attachment: local, local, scroll, scroll;
   padding: 20px;
   overflow-y: auto;
-  max-height: calc(100vh - 52px);
+  max-height: calc(100dvh - 52px);
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -1231,6 +1251,88 @@
 
 .monograph-rail--lean .monograph-title {
   font-size: var(--text-lg);
+}
+
+/* Compact fluid density rules specifically for the Reaction monograph rail so all sections fit cleanly above the fold */
+.monograph-rail--reaction {
+  padding: 16px;
+  gap: 0;
+}
+
+.monograph-rail--reaction .monograph-header {
+  padding-bottom: 8px;
+}
+
+.monograph-rail--reaction .monograph-title {
+  font-size: 1.25rem;
+  line-height: 1.22;
+}
+
+.monograph-rail--reaction .monograph-section {
+  padding: 12px 0;
+  gap: 8px;
+}
+
+.monograph-rail--reaction .monograph-section:last-child {
+  padding-bottom: 0;
+}
+
+.monograph-rail--reaction .section-heading {
+  font-size: var(--text-md);
+  line-height: 1.28;
+}
+
+.monograph-rail--reaction .compact-stats {
+  padding: 4px 0;
+}
+
+.monograph-rail--reaction .details-disclosure {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.monograph-rail--reaction .details-disclosure.principles-disclosure {
+  border-top: 1px solid var(--border-subtle);
+  padding: 8px 0;
+}
+
+.monograph-rail--reaction .sn2-composer-disclosure {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 8px;
+  margin-top: 4px;
+}
+
+.monograph-rail--reaction .self-check-section {
+  padding: 8px 0 0;
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 0;
+}
+
+.monograph-rail--reaction .details-summary {
+  min-height: 36px;
+}
+
+@media (min-width: 961px) and (max-height: 839px) {
+  .monograph-rail--reaction {
+    padding: 12px 16px;
+  }
+
+  .monograph-rail--reaction .monograph-section {
+    padding: 8px 0;
+    gap: 4px;
+  }
+
+  .monograph-rail--reaction .details-disclosure.principles-disclosure {
+    padding: 4px 0;
+  }
+
+  .monograph-rail--reaction .self-check-section {
+    padding: 4px 0 0;
+  }
+
+  .monograph-rail--reaction .details-summary {
+    min-height: 32px;
+  }
 }
 
 .monograph-header {
@@ -2163,35 +2265,25 @@
     display: none;
   }
 
-  .studio-layout {
-    grid-template-columns: minmax(0, 1fr) minmax(308px, 344px);
-  }
-
   .stage-float-tl {
     top: 12px;
     left: 16px;
     right: 16px;
   }
 
-  .stage-float-tr {
-    top: auto;
+  .stage-float-bl {
     bottom: 12px;
-    right: 16px;
-    left: auto;
-    max-width: calc(100% - 32px);
-    overflow-x: auto;
-    scrollbar-width: none;
+    left: 16px;
   }
 
   .scale-bar {
-    bottom: 60px;
+    bottom: 38px;
     right: 16px;
   }
 
   .bond-key {
-    bottom: 60px;
-    left: 16px;
-    right: auto;
+    bottom: 12px;
+    right: 16px;
   }
 
   .canvas-whisper {
@@ -2204,7 +2296,7 @@
 
   .atom-inspector,
   .measure-chip {
-    bottom: 60px;
+    bottom: 12px;
     left: 16px;
   }
 }
@@ -2356,35 +2448,53 @@
     gap: 4px;
   }
 
+  .stage-float-bl {
+    bottom: 36px;
+    left: 12px;
+    right: 12px;
+    max-width: none;
+  }
+
   .float-equation {
     white-space: normal;
     line-height: 1.35;
     padding-left: 0;
   }
 
-  .stage-float-tr {
-    bottom: 8px;
-    left: 12px;
-    right: 12px;
-    max-width: calc(100% - 24px);
-    width: auto;
+  .stage-tools {
     justify-content: flex-start;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding: 4px 12px;
+    min-height: 52px;
+    scrollbar-width: none;
+  }
+
+  .stage-tools::-webkit-scrollbar {
+    display: none;
+  }
+
+  .stage-tools .hud-btn {
+    min-height: 44px;
+    height: auto;
+    flex-shrink: 0;
   }
 
   .scale-bar {
-    bottom: 70px;
+    bottom: 8px;
     right: 12px;
   }
 
   .bond-key {
-    bottom: 70px;
+    bottom: 12px;
     left: 12px;
+    right: auto;
     gap: 12px;
   }
 
   .atom-inspector,
   .measure-chip {
-    bottom: 108px;
+    bottom: 44px;
     left: 12px;
     right: 12px;
     width: auto;
@@ -2392,8 +2502,26 @@
   }
 
   .ruler-dock {
-    padding: 12px;
-    gap: 12px;
+    padding: 8px 12px 12px;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'controls readout'
+      'body body';
+    gap: 8px;
+  }
+
+  .ruler-controls {
+    grid-area: controls;
+    flex-wrap: wrap;
+  }
+
+  .ruler-body {
+    grid-area: body;
+  }
+
+  .ruler-readout {
+    grid-area: readout;
+    min-width: 44px;
   }
 
   .ruler-stages {
@@ -2408,10 +2536,6 @@
 
   .ruler-coord-label {
     display: none;
-  }
-
-  .ruler-readout {
-    min-width: 44px;
   }
 
   .studio-bottom-strip {
@@ -2949,7 +3073,7 @@
 
 @media (max-width: 640px) {
   .presenter-quiz-dock {
-    bottom: 108px;
+    bottom: 44px;
     left: 12px;
     right: 12px;
     max-width: none;
@@ -3291,7 +3415,7 @@
 
 @media (max-width: 1320px) {
   .presenter-challenge-bar {
-    bottom: 60px;
+    bottom: 12px;
     left: 16px;
     max-width: min(460px, calc(100% - 32px));
   }
@@ -3299,7 +3423,7 @@
 
 @media (max-width: 640px) {
   .presenter-challenge-bar {
-    bottom: 70px;
+    bottom: 12px;
     left: 12px;
     right: 12px;
     max-width: none;

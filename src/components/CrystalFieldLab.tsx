@@ -718,44 +718,6 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
             </div>
           </div>
 
-          <div className="stage-float-tr" role="toolbar">
-            <button
-              type="button"
-              className={`hud-btn ${showLigands ? 'is-active' : ''}`}
-              aria-pressed={showLigands}
-              onClick={() => setShowLigands((v) => !v)}
-            >
-              <Orbit size={14} aria-hidden="true" />
-              <span>
-                {geometry === 'oh'
-                  ? locale === 'vi'
-                    ? '6 phối tử'
-                    : '6 Ligands'
-                  : locale === 'vi'
-                    ? '4 phối tử'
-                    : '4 Ligands'}
-              </span>
-            </button>
-            <button
-              type="button"
-              className={`hud-btn ${showAxes ? 'is-active' : ''}`}
-              aria-pressed={showAxes}
-              onClick={() => setShowAxes((v) => !v)}
-            >
-              <Eye size={14} aria-hidden="true" />
-              <span>{locale === 'vi' ? 'Trục x,y,z' : 'x,y,z Axes'}</span>
-            </button>
-            <button
-              type="button"
-              className="hud-btn"
-              aria-label={locale === 'vi' ? 'Đặt lại góc nhìn' : 'Reset view'}
-              title={locale === 'vi' ? 'Đặt lại góc nhìn' : 'Reset view'}
-              onClick={() => setResetSignal((n) => n + 1)}
-            >
-              <RotateCcw size={13} aria-hidden="true" />
-            </button>
-          </div>
-
           {overlay}
 
           {contextLost && (
@@ -775,6 +737,44 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
               </button>
             </div>
           )}
+        </div>
+
+        <div className="stage-tools" role="toolbar" aria-label={locale === 'vi' ? 'Công cụ 3D' : '3D tools'}>
+          <button
+            type="button"
+            className={`hud-btn ${showLigands ? 'is-active' : ''}`}
+            aria-pressed={showLigands}
+            onClick={() => setShowLigands((v) => !v)}
+          >
+            <Orbit size={14} aria-hidden="true" />
+            <span>
+              {geometry === 'oh'
+                ? locale === 'vi'
+                  ? '6 phối tử'
+                  : '6 Ligands'
+                : locale === 'vi'
+                  ? '4 phối tử'
+                  : '4 Ligands'}
+            </span>
+          </button>
+          <button
+            type="button"
+            className={`hud-btn ${showAxes ? 'is-active' : ''}`}
+            aria-pressed={showAxes}
+            onClick={() => setShowAxes((v) => !v)}
+          >
+            <Eye size={14} aria-hidden="true" />
+            <span>{locale === 'vi' ? 'Trục x,y,z' : 'x,y,z Axes'}</span>
+          </button>
+          <button
+            type="button"
+            className="hud-btn"
+            aria-label={locale === 'vi' ? 'Đặt lại góc nhìn' : 'Reset view'}
+            title={locale === 'vi' ? 'Đặt lại góc nhìn' : 'Reset view'}
+            onClick={() => setResetSignal((n) => n + 1)}
+          >
+            <RotateCcw size={13} aria-hidden="true" />
+          </button>
         </div>
 
         <div className="reaction-ruler-dock">

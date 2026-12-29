@@ -23,6 +23,7 @@ import {
 } from './reactionDrag';
 
 export type CameraPreset = 'default' | 'newman' | 'orbital';
+export type LabelMode = 'focus' | 'all' | 'off';
 
 export interface Sn2DragBinding {
   enabled: boolean;
@@ -38,6 +39,7 @@ interface MoleculeViewer3DProps {
   t: number;
   showOrbitals: boolean;
   showLabels: boolean;
+  labelMode?: LabelMode;
   showGuides: boolean;
   showRulers: boolean;
   showVdw: boolean;
@@ -267,6 +269,7 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
   t,
   showOrbitals,
   showLabels,
+  labelMode,
   showGuides,
   showRulers,
   showVdw,
@@ -364,11 +367,14 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
     });
   }, [reaction, t, distanceSpecs]);
 
+  const resolvedLabelMode: LabelMode = labelMode ?? (showLabels ? 'focus' : 'off');
+
   const stateRef = useRef({
     reaction,
     t,
     showOrbitals,
     showLabels,
+    labelMode: resolvedLabelMode,
     showGuides,
     showRulers,
     showVdw,
@@ -387,6 +393,7 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
     t,
     showOrbitals,
     showLabels,
+    labelMode: resolvedLabelMode,
     showGuides,
     showRulers,
     showVdw,
@@ -1160,8 +1167,8 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
           }
 
           const offsetDist = isCompact ? 46 : 54;
-          const safeTop = isCompact ? 168 : 74;
-          const safeBottom = h - (isCompact ? 104 : 84);
+          const safeTop = isCompact ? 116 : 74;
+          const safeBottom = h - (isCompact ? 68 : 64);
 
           for (let i = 0; i < dists.length; i++) {
             const dSpec = dists[i];
@@ -1344,10 +1351,11 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
         }
       }
 
-      // 4. Collision-aware atom labels (prioritize reacting atoms; hide crowded spectators on compact screens)
+      // 4. Collision-aware atom labels: Focus mode keeps reacting centers uncluttered (e.g. SN2 O/C*/Br),
+      // All mode shows every labeled atom with collision avoidance, Off hides non-selected tags.
       const layer = labelLayerRef.current;
       if (layer && cache) {
-        const showL = stateRef.current.showLabels;
+        const mode = stateRef.current.labelMode;
         const selId = stateRef.current.selectedAtomId;
         const children = layer.children;
 
@@ -1358,8 +1366,14 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
           const pos3 = cache.atomPositions.get(spec.id);
           const isSelected = spec.id === selId;
 
-          // On compact mobile screens, keep spectators quiet unless selected so C* stays crystal clear
-          if (!showL || !pos3 || (isCompact && !spec.priority && !isSelected)) {
+          const hiddenByMode =
+            mode === 'off'
+              ? !isSelected
+              : mode === 'focus'
+                ? !spec.priority && !isSelected
+                : isCompact && !spec.priority && !isSelected;
+
+          if (!pos3 || hiddenByMode) {
             el.style.opacity = '0';
             continue;
           }
@@ -1591,11 +1605,13 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
       vdwMeshes.set(atom.id, vdwMesh);
 
       if (atom.label || atom.charge) {
+        const isEssentialH =
+          atom.id === 'h_beta' || Boolean(atom.label && atom.label.startsWith('Hβ'));
         labelSpecs.push({
           id: atom.id,
           text: atom.label ?? atom.element,
           role: atom.role,
-          priority: Boolean(atom.role && REACTING_ROLES.has(atom.role))
+          priority: isEssentialH || Boolean(atom.role && REACTING_ROLES.has(atom.role))
         });
       }
     }
@@ -1882,7 +1898,7 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
 
   useEffect(() => {
     renderLoopRef.current?.requestRender();
-  }, [showLabels, selectedAtomId]);
+  }, [showLabels, resolvedLabelMode, selectedAtomId]);
 
   // Update positions, bonds (single/double/triple/partial), vdW shells, orbitals, guides, and 3D arcs
   useEffect(() => {

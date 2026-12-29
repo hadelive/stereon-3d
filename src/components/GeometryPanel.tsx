@@ -87,7 +87,7 @@ export const GeometryPanel: React.FC<GeometryPanelProps> = ({
           {stageStereochemistry}
         </p>
 
-        {reaction.provenance && (
+        {reaction.provenance && !reaction.energy.qualitative && (
           <div className="provenance-row">
             <span className="provenance-tag">
               {locale === 'vi' ? reaction.provenance.labelVi : reaction.provenance.labelEn}
@@ -96,7 +96,7 @@ export const GeometryPanel: React.FC<GeometryPanelProps> = ({
         )}
       </section>
 
-      <details className="details-disclosure">
+      <details className="details-disclosure principles-disclosure">
         <summary className="details-summary">
           <span>
             {locale === 'vi'

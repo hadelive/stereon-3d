@@ -58,4 +58,8 @@
 
   /* Grounded directional shadow */
   --shadow-subtle: 0 2px 10px rgba(23, 22, 20, 0.06);
+  --bg-rail-clear: rgba(250, 249, 245, 0);
+  --scroll-shadow-top: rgba(23, 22, 20, 0.08);
+  --scroll-shadow-bottom: rgba(23, 22, 20, 0.14);
+  --scroll-shadow-clear: rgba(23, 22, 20, 0);
 }

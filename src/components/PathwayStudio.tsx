@@ -672,29 +672,6 @@ export const PathwayStudio: React.FC<PathwayStudioProps> = ({
             </div>
           </div>
 
-          <div className="stage-float-tr" role="toolbar">
-            {step !== 'D' && (
-              <button
-                type="button"
-                className={`hud-btn ${showCarbonNumbers ? 'is-active' : ''}`}
-                aria-pressed={showCarbonNumbers}
-                onClick={() => setShowCarbonNumbers((v) => !v)}
-              >
-                <Tag size={14} aria-hidden="true" />
-                <span>{locale === 'vi' ? 'Số thứ tự C' : 'Carbon IDs'}</span>
-              </button>
-            )}
-            <button
-              type="button"
-              className="hud-btn"
-              aria-label={locale === 'vi' ? 'Đặt lại góc nhìn' : 'Reset view'}
-              title={locale === 'vi' ? 'Đặt lại góc nhìn' : 'Reset view'}
-              onClick={() => setResetSignal((n) => n + 1)}
-            >
-              <RotateCcw size={13} aria-hidden="true" />
-            </button>
-          </div>
-
           {overlay}
 
           {contextLost && (
@@ -720,6 +697,29 @@ export const PathwayStudio: React.FC<PathwayStudioProps> = ({
               ? 'Các mốc cấu trúc 3D rời rạc (không nội suy nguyên tử giả giữa các giai đoạn tổng hợp).'
               : 'Discrete 3D synthesis snapshots (no artificial atom morphing between distinct topologies).'}
           </div>
+        </div>
+
+        <div className="stage-tools" role="toolbar" aria-label={locale === 'vi' ? 'Công cụ 3D' : '3D tools'}>
+          {step !== 'D' && (
+            <button
+              type="button"
+              className={`hud-btn ${showCarbonNumbers ? 'is-active' : ''}`}
+              aria-pressed={showCarbonNumbers}
+              onClick={() => setShowCarbonNumbers((v) => !v)}
+            >
+              <Tag size={14} aria-hidden="true" />
+              <span>{locale === 'vi' ? 'Số thứ tự C' : 'Carbon IDs'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="hud-btn"
+            aria-label={locale === 'vi' ? 'Đặt lại góc nhìn' : 'Reset view'}
+            title={locale === 'vi' ? 'Đặt lại góc nhìn' : 'Reset view'}
+            onClick={() => setResetSignal((n) => n + 1)}
+          >
+            <RotateCcw size={13} aria-hidden="true" />
+          </button>
         </div>
 
         <div className="reaction-ruler-dock">

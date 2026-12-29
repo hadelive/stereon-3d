@@ -1044,57 +1044,6 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
             )}
           </div>
 
-          <div className="stage-float-tr" role="toolbar">
-            {molecule.dimension === 3 && onInspectMoleculeChirality && (
-              <button
-                type="button"
-                className="hud-btn"
-                onClick={() => onInspectMoleculeChirality(molecule)}
-              >
-                <FlipHorizontal2 size={14} aria-hidden="true" />
-                <span>{locale === 'vi' ? 'Soi gương 3D' : 'Inspect Chirality'}</span>
-              </button>
-            )}
-            {molecule.dimension === 3 && (
-              <button
-                type="button"
-                className={`hud-btn ${showVdw ? 'is-active' : ''}`}
-                aria-pressed={showVdw}
-                onClick={() => setShowVdw((v) => !v)}
-              >
-                <Layers size={14} aria-hidden="true" />
-                <span>{locale === 'vi' ? 'Vỏ vdW' : 'vdW Shell'}</span>
-              </button>
-            )}
-            <button
-              type="button"
-              className={`hud-btn ${showLabels ? 'is-active' : ''}`}
-              aria-pressed={showLabels}
-              onClick={() => setShowLabels((v) => !v)}
-            >
-              <Tag size={14} aria-hidden="true" />
-              <span>{locale === 'vi' ? 'Nhãn' : 'Labels'}</span>
-            </button>
-            <button
-              type="button"
-              className={`hud-btn ${autoRotate ? 'is-active' : ''}`}
-              aria-pressed={autoRotate}
-              onClick={() => setAutoRotate((v) => !v)}
-            >
-              <RefreshCw size={13} aria-hidden="true" />
-              <span>{locale === 'vi' ? 'Xoay' : 'Spin'}</span>
-            </button>
-            <button
-              type="button"
-              className="hud-btn"
-              aria-label={locale === 'vi' ? 'Đặt lại' : 'Reset'}
-              title={locale === 'vi' ? 'Đặt lại' : 'Reset'}
-              onClick={() => setResetSignal((n) => n + 1)}
-            >
-              <RotateCcw size={13} aria-hidden="true" />
-            </button>
-          </div>
-
           <div className="viewport-labels" ref={labelLayerRef} aria-hidden="true">
             {labeledAtoms.map((a) => (
               <div
@@ -1173,6 +1122,57 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
                   : 'Click 2 atoms to measure distance (Å), or 3 atoms to measure bond angle (°)'}
             </div>
           )}
+        </div>
+
+        <div className="stage-tools" role="toolbar" aria-label={locale === 'vi' ? 'Công cụ 3D' : '3D tools'}>
+          {molecule.dimension === 3 && onInspectMoleculeChirality && (
+            <button
+              type="button"
+              className="hud-btn"
+              onClick={() => onInspectMoleculeChirality(molecule)}
+            >
+              <FlipHorizontal2 size={14} aria-hidden="true" />
+              <span>{locale === 'vi' ? 'Soi gương 3D' : 'Inspect Chirality'}</span>
+            </button>
+          )}
+          {molecule.dimension === 3 && (
+            <button
+              type="button"
+              className={`hud-btn ${showVdw ? 'is-active' : ''}`}
+              aria-pressed={showVdw}
+              onClick={() => setShowVdw((v) => !v)}
+            >
+              <Layers size={14} aria-hidden="true" />
+              <span>{locale === 'vi' ? 'Vỏ vdW' : 'vdW Shell'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className={`hud-btn ${showLabels ? 'is-active' : ''}`}
+            aria-pressed={showLabels}
+            onClick={() => setShowLabels((v) => !v)}
+          >
+            <Tag size={14} aria-hidden="true" />
+            <span>{locale === 'vi' ? 'Nhãn' : 'Labels'}</span>
+          </button>
+          <button
+            type="button"
+            className={`hud-btn ${autoRotate ? 'is-active' : ''}`}
+            aria-pressed={autoRotate}
+            onClick={() => setAutoRotate((v) => !v)}
+          >
+            <RefreshCw size={13} aria-hidden="true" />
+            <span>{locale === 'vi' ? 'Xoay' : 'Spin'}</span>
+          </button>
+          <button
+            type="button"
+            className="hud-btn"
+            aria-label={locale === 'vi' ? 'Đặt lại' : 'Reset'}
+            title={locale === 'vi' ? 'Đặt lại' : 'Reset'}
+            onClick={() => setResetSignal((n) => n + 1)}
+          >
+            <RotateCcw size={13} aria-hidden="true" />
+          </button>
         </div>
 
         <div className="studio-bottom-strip">

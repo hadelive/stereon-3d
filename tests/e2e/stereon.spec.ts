@@ -619,7 +619,7 @@ test.describe('Stereon 3D v1.0 Production E2E Suite', () => {
 
       const boxCheck = await page.evaluate(() => {
         const bar = document.querySelector('.presenter-challenge-bar')?.getBoundingClientRect();
-        const tb = document.querySelector('.stage-float-tr')?.getBoundingClientRect();
+        const tb = document.querySelector('.stage-tools')?.getBoundingClientRect();
         if (!bar || !tb) return { overlap: false };
         const overlap =
           bar.left < tb.right && bar.right > tb.left && bar.top < tb.bottom && bar.bottom > tb.top;
@@ -689,11 +689,40 @@ test.describe('Stereon 3D v1.0 Production E2E Suite', () => {
   }) => {
     const errors = trackRuntimeErrors(page);
 
-    // 1. Default SN2: 3-mode nav + compact mechanism picker + recipe-aware drag cue
+    // 1. Default SN2: 3-mode nav + compact mechanism picker + recipe-aware drag cue + docked stage-tools + 3 Focus labels
+    await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/?mode=reactions&lang=vi');
     await expect(page.locator('.float-index .float-tab')).toHaveCount(3);
     await expect(page.locator('.rxn-picker-btn')).toContainText('01');
     await expect(page.locator('.stage-cue-pill')).toContainText('Kéo HO⁻ về phía C*');
+    await expect(page.locator('.stage-tools')).toBeVisible();
+
+    // Verify SN2 rail fits above the fold on 1440x900 (both bottom disclosures visible without scrolling!)
+    const selfCheckRect = await page.locator('.self-check-disclosure summary').boundingBox();
+    expect(selfCheckRect).not.toBeNull();
+    expect(selfCheckRect!.y + selfCheckRect!.height).toBeLessThanOrEqual(900);
+
+    // Verify Focus labels default to 3 visible reacting tags (O, C*, Br), cycling Focus -> All -> Off -> Focus
+    await page.waitForTimeout(200);
+    const focusVisibleCount = await page.evaluate(() => {
+      const tags = Array.from(document.querySelectorAll<HTMLElement>('.atom-tag'));
+      return tags.filter((el) => getComputedStyle(el).opacity === '1').length;
+    });
+    expect(focusVisibleCount).toBe(3);
+
+    await page.getByRole('button', { name: 'Nhãn: Trọng tâm' }).click();
+    await expect(page.getByRole('button', { name: 'Nhãn: Tất cả' })).toBeVisible();
+    await page.waitForTimeout(150);
+    const allVisibleCount = await page.evaluate(() => {
+      const tags = Array.from(document.querySelectorAll<HTMLElement>('.atom-tag'));
+      return tags.filter((el) => getComputedStyle(el).opacity === '1').length;
+    });
+    expect(allVisibleCount).toBeGreaterThan(3);
+
+    await page.getByRole('button', { name: 'Nhãn: Tất cả' }).click();
+    await expect(page.getByRole('button', { name: 'Nhãn: Tắt' })).toBeVisible();
+    await page.getByRole('button', { name: 'Nhãn: Tắt' }).click();
+    await expect(page.getByRole('button', { name: 'Nhãn: Trọng tâm' })).toBeVisible();
 
     // Open folded SN2 reactant disclosure and switch Nu- to CN- -> drag cue updates live
     await page.locator('.sn2-composer-disclosure summary').click();
@@ -747,6 +776,11 @@ test.describe('Stereon 3D v1.0 Production E2E Suite', () => {
     expect(menuBox!.x + menuBox!.width).toBeLessThanOrEqual(390);
     await page.locator('.rxn-picker-item', { hasText: '03' }).click();
     await expect(page).toHaveURL(/rxn=diels-alder-endo/);
+
+    // Verify 2-row mobile reaction ruler keeps full-width track (>= 340px) even in Presenter Mode!
+    const mobileTrackBox = await page.locator('.ruler-track').boundingBox();
+    expect(mobileTrackBox).not.toBeNull();
+    expect(mobileTrackBox!.width).toBeGreaterThanOrEqual(340);
 
     // VSEPR orbit + reset preserves visible angle tag (regression check for camera matrix order)
     await page.setViewportSize({ width: 1280, height: 800 });

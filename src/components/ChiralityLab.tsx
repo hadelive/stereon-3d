@@ -867,57 +867,6 @@ export const ChiralityLab: React.FC<ChiralityLabProps> = ({
             )}
           </div>
 
-          <div className="stage-float-tr" role="toolbar">
-            <button
-              type="button"
-              className={`hud-btn ${!effectiveCipMode && superpose > 0.5 ? 'is-active' : ''}`}
-              aria-pressed={!effectiveCipMode && superpose > 0.5}
-              onClick={() => animateSuperposeTo(superpose > 0.5 ? 0 : 1)}
-            >
-              <FlipHorizontal2 size={14} aria-hidden="true" />
-              <span>
-                {superpose > 0.5
-                  ? locale === 'vi'
-                    ? 'Tách gương'
-                    : 'Split Mirror'
-                  : locale === 'vi'
-                    ? 'Thử chồng khít'
-                    : 'Test Superposition'}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              className={`hud-btn ${effectiveCipMode ? 'is-active' : ''}`}
-              aria-pressed={effectiveCipMode}
-              disabled={fixture.cipCenters.length === 0}
-              title={
-                fixture.cipCenters.length === 0
-                  ? locale === 'vi'
-                    ? 'Chất E không có tâm bất đối để gán R/S'
-                    : 'Achiral E has no stereocenter for R/S'
-                  : undefined
-              }
-              onClick={() => {
-                setSuperpose(0);
-                setCipMode((v) => !v);
-              }}
-            >
-              <Compass size={14} aria-hidden="true" />
-              <span>{locale === 'vi' ? 'Soi CIP (1→2→3)' : 'Guided CIP'}</span>
-            </button>
-
-            <button
-              type="button"
-              className="hud-btn"
-              aria-label={locale === 'vi' ? 'Đặt lại góc nhìn' : 'Reset view'}
-              title={locale === 'vi' ? 'Đặt lại góc nhìn' : 'Reset view'}
-              onClick={() => setResetSignal((n) => n + 1)}
-            >
-              <RotateCcw size={13} aria-hidden="true" />
-            </button>
-          </div>
-
           {overlay}
 
           {contextLost && (
@@ -947,6 +896,57 @@ export const ChiralityLab: React.FC<ChiralityLabProps> = ({
                 ? 'Trái: Phân tử gốc | Gương phẳng σ (x = 0) | Phải: Ảnh gương'
                 : 'Left: Original | Mirror plane σ (x = 0) | Right: Mirror image'}
           </div>
+        </div>
+
+        <div className="stage-tools" role="toolbar" aria-label={locale === 'vi' ? 'Công cụ 3D' : '3D tools'}>
+          <button
+            type="button"
+            className={`hud-btn ${!effectiveCipMode && superpose > 0.5 ? 'is-active' : ''}`}
+            aria-pressed={!effectiveCipMode && superpose > 0.5}
+            onClick={() => animateSuperposeTo(superpose > 0.5 ? 0 : 1)}
+          >
+            <FlipHorizontal2 size={14} aria-hidden="true" />
+            <span>
+              {superpose > 0.5
+                ? locale === 'vi'
+                  ? 'Tách gương'
+                  : 'Split Mirror'
+                : locale === 'vi'
+                  ? 'Thử chồng khít'
+                  : 'Test Superposition'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className={`hud-btn ${effectiveCipMode ? 'is-active' : ''}`}
+            aria-pressed={effectiveCipMode}
+            disabled={fixture.cipCenters.length === 0}
+            title={
+              fixture.cipCenters.length === 0
+                ? locale === 'vi'
+                  ? 'Chất E không có tâm bất đối để gán R/S'
+                  : 'Achiral E has no stereocenter for R/S'
+                : undefined
+            }
+            onClick={() => {
+              setSuperpose(0);
+              setCipMode((v) => !v);
+            }}
+          >
+            <Compass size={14} aria-hidden="true" />
+            <span>{locale === 'vi' ? 'Soi CIP (1→2→3)' : 'Guided CIP'}</span>
+          </button>
+
+          <button
+            type="button"
+            className="hud-btn"
+            aria-label={locale === 'vi' ? 'Đặt lại góc nhìn' : 'Reset view'}
+            title={locale === 'vi' ? 'Đặt lại góc nhìn' : 'Reset view'}
+            onClick={() => setResetSignal((n) => n + 1)}
+          >
+            <RotateCcw size={13} aria-hidden="true" />
+          </button>
         </div>
 
         <div className="reaction-ruler-dock">

@@ -33,7 +33,7 @@ import { MAX_STRUCTURE_FILE_BYTES } from './chemistry/limits';
 import type { ParsedMolecule } from './chemistry/parsers';
 import { dihedralDeg } from './chemistry/math';
 import { ReactionMechanism } from './chemistry/types';
-import { CameraPreset, MoleculeViewer3D, Sn2DragBinding } from './components/MoleculeViewer3D';
+import { CameraPreset, LabelMode, MoleculeViewer3D, Sn2DragBinding } from './components/MoleculeViewer3D';
 import { DragOutcome } from './components/reactionDrag';
 import { EnergyDiagram } from './components/EnergyDiagram';
 import { GeometryPanel } from './components/GeometryPanel';
@@ -136,7 +136,8 @@ export const App: React.FC = () => {
     initial.sn2.substrate === 'tbutyl' && initial.t > 0.05
   );
   const [showOrbitals, setShowOrbitals] = useState<boolean>(initial.orbitals);
-  const [showLabels, setShowLabels] = useState<boolean>(initial.labels);
+  const [labelMode, setLabelMode] = useState<LabelMode>(initial.labels ? 'focus' : 'off');
+  const showLabels = labelMode !== 'off';
   const [showRulers, setShowRulers] = useState<boolean>(initial.rulers);
   const [showVdw, setShowVdw] = useState<boolean>(initial.vdw);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>(initial.cam);
@@ -1053,6 +1054,7 @@ export const App: React.FC = () => {
                   t={t}
                   showOrbitals={!isIrcMode && showOrbitals}
                   showLabels={showLabels}
+                  labelMode={labelMode}
                   showGuides={true}
                   showRulers={showRulers}
                   showVdw={showVdw}
@@ -1248,7 +1250,7 @@ export const App: React.FC = () => {
                       </button>
                     </div>
                   )}
-                  {isSn2Active && !selectedAtomId && !drawMode && (
+                  {presentMode && isSn2Active && !selectedAtomId && !drawMode && (
                     <div className="stage-cue-row" role="status" aria-live="polite">
                       {sn2EndOn ? (
                         <button
@@ -1286,74 +1288,6 @@ export const App: React.FC = () => {
                   )}
                 </div>
 
-                <div className="stage-float-tr" role="toolbar">
-                  <button
-                    type="button"
-                    className={`hud-btn ${showRulers ? 'is-active' : ''}`}
-                    aria-pressed={showRulers}
-                    onClick={() => setShowRulers((v) => !v)}
-                  >
-                    <Ruler size={14} aria-hidden="true" />
-                    <span>{locale === 'vi' ? 'Đo 3D' : '3D Rulers'}</span>
-                  </button>
-                  {!isIrcMode && (
-                    <button
-                      type="button"
-                      className={`hud-btn ${showOrbitals ? 'is-active' : ''}`}
-                      aria-pressed={showOrbitals}
-                      onClick={() => setShowOrbitals((v) => !v)}
-                    >
-                      <Orbit size={14} aria-hidden="true" />
-                      <span>{strings.orbitals}</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className={`hud-btn ${showVdw ? 'is-active' : ''}`}
-                    aria-pressed={showVdw}
-                    onClick={() => setShowVdw((v) => !v)}
-                  >
-                    <Layers size={14} aria-hidden="true" />
-                    <span>{strings.vdwShell}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`hud-btn ${showLabels ? 'is-active' : ''}`}
-                    aria-pressed={showLabels}
-                    onClick={() => setShowLabels((v) => !v)}
-                  >
-                    <Tag size={14} aria-hidden="true" />
-                    <span>{strings.labels}</span>
-                  </button>
-                  {!isIrcMode && (
-                    <button
-                      type="button"
-                      className={`hud-btn ${cameraPreset === 'newman' ? 'is-active' : ''}`}
-                      aria-pressed={cameraPreset === 'newman'}
-                      onClick={() => {
-                        clearStaleInk(true);
-                        setCameraPreset((p) => (p === 'newman' ? 'default' : 'newman'));
-                      }}
-                    >
-                      <Eye size={14} aria-hidden="true" />
-                      <span>{strings.cameraNewman}</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="hud-btn"
-                    aria-label={strings.resetView}
-                    title={strings.resetView}
-                    onClick={() => {
-                      clearStaleInk(true);
-                      setCameraPreset('default');
-                      setResetSignal((n) => n + 1);
-                    }}
-                  >
-                    <RotateCcw size={13} aria-hidden="true" />
-                  </button>
-                </div>
-
                 {annotationLayer}
 
                 {selectedAtomId && hasActiveReactionMatch ? (
@@ -1371,6 +1305,43 @@ export const App: React.FC = () => {
                     locale={locale}
                     variant="presenter"
                   />
+                ) : isSn2Active && !drawMode && (sn2EndOn || blockedRecoilNotice || !hasDraggedSn2 || isUnrevealedBlockedSn2) ? (
+                  <div className="stage-float-bl" role="status" aria-live="polite">
+                    <div className="stage-cue-row">
+                      {sn2EndOn ? (
+                        <button
+                          type="button"
+                          className="stage-cue-btn"
+                          onClick={() => {
+                            clearStaleInk(true);
+                            setCameraPreset('orbital');
+                          }}
+                        >
+                          {strings.sideViewAction}
+                        </button>
+                      ) : blockedRecoilNotice ? (
+                        <>
+                          <span className="stage-cue-pill stage-cue-pill--blocked">
+                            {strings.stericBlockedBadge} · {strings.noSn2ActionNote}
+                          </span>
+                          <button
+                            type="button"
+                            className="stage-cue-btn"
+                            onClick={() => {
+                              cancelAnimationFrame(tweenRafRef.current);
+                              setPlaying(false);
+                              setBlockedRecoilNotice(false);
+                              setT(0);
+                            }}
+                          >
+                            {strings.tryAgainLabel}
+                          </button>
+                        </>
+                      ) : (
+                        <span className="stage-cue-pill">{sn2DragCue}</span>
+                      )}
+                    </div>
+                  </div>
                 ) : (
                   <div className="canvas-whisper">{strings.canvasWhisper}</div>
                 )}
@@ -1387,6 +1358,93 @@ export const App: React.FC = () => {
                     </span>
                   </div>
                 )}
+              </div>
+
+              <div className="stage-tools" role="toolbar" aria-label={locale === 'vi' ? 'Công cụ 3D' : '3D tools'}>
+                <button
+                  type="button"
+                  className={`hud-btn ${showRulers ? 'is-active' : ''}`}
+                  aria-pressed={showRulers}
+                  onClick={() => setShowRulers((v) => !v)}
+                >
+                  <Ruler size={14} aria-hidden="true" />
+                  <span>{locale === 'vi' ? 'Đo 3D' : '3D Rulers'}</span>
+                </button>
+                {!isIrcMode && (
+                  <button
+                    type="button"
+                    className={`hud-btn ${showOrbitals ? 'is-active' : ''}`}
+                    aria-pressed={showOrbitals}
+                    onClick={() => setShowOrbitals((v) => !v)}
+                  >
+                    <Orbit size={14} aria-hidden="true" />
+                    <span>{strings.orbitals}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={`hud-btn ${showVdw ? 'is-active' : ''}`}
+                  aria-pressed={showVdw}
+                  onClick={() => setShowVdw((v) => !v)}
+                >
+                  <Layers size={14} aria-hidden="true" />
+                  <span>{strings.vdwShell}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`hud-btn ${showLabels ? 'is-active' : ''}`}
+                  aria-pressed={showLabels}
+                  title={
+                    locale === 'vi'
+                      ? 'Chuyển chế độ nhãn: Trọng tâm → Tất cả → Tắt'
+                      : 'Cycle labels: Focus → All → Off'
+                  }
+                  onClick={() =>
+                    setLabelMode((m) => (m === 'focus' ? 'all' : m === 'all' ? 'off' : 'focus'))
+                  }
+                >
+                  <Tag size={14} aria-hidden="true" />
+                  <span>
+                    {labelMode === 'focus'
+                      ? locale === 'vi'
+                        ? 'Nhãn: Trọng tâm'
+                        : 'Labels: Focus'
+                      : labelMode === 'all'
+                        ? locale === 'vi'
+                          ? 'Nhãn: Tất cả'
+                          : 'Labels: All'
+                        : locale === 'vi'
+                          ? 'Nhãn: Tắt'
+                          : 'Labels: Off'}
+                  </span>
+                </button>
+                {!isIrcMode && (
+                  <button
+                    type="button"
+                    className={`hud-btn ${cameraPreset === 'newman' ? 'is-active' : ''}`}
+                    aria-pressed={cameraPreset === 'newman'}
+                    onClick={() => {
+                      clearStaleInk(true);
+                      setCameraPreset((p) => (p === 'newman' ? 'default' : 'newman'));
+                    }}
+                  >
+                    <Eye size={14} aria-hidden="true" />
+                    <span>{strings.cameraNewman}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="hud-btn"
+                  aria-label={strings.resetView}
+                  title={strings.resetView}
+                  onClick={() => {
+                    clearStaleInk(true);
+                    setCameraPreset('default');
+                    setResetSignal((n) => n + 1);
+                  }}
+                >
+                  <RotateCcw size={13} aria-hidden="true" />
+                </button>
               </div>
 
               <ReactionRuler
@@ -1444,7 +1502,7 @@ export const App: React.FC = () => {
             </section>
 
             {!presentMode && (
-              <aside className="monograph-rail monograph-rail--lean">
+              <aside className="monograph-rail monograph-rail--lean monograph-rail--reaction">
                 <div className="monograph-header">
                   <h1 className="monograph-title">{localized.title}</h1>
                 </div>
@@ -1474,6 +1532,69 @@ export const App: React.FC = () => {
                         ))}
                       </div>
                     </div>
+
+                    <details className="details-disclosure sn2-composer-disclosure">
+                      <summary className="details-summary">
+                        <span>
+                          {locale === 'vi'
+                            ? `Đổi chất phản ứng (LG: ${sn2Recipe.leaving}, Nu⁻: ${sn2NuFormula})`
+                            : `Change reactants (LG: ${sn2Recipe.leaving}, Nu⁻: ${sn2NuFormula})`}
+                        </span>
+                        <ChevronDown size={14} className="details-chevron" aria-hidden="true" />
+                      </summary>
+                      <div className="details-content">
+                        <div className="composer-grid">
+                          <div className="composer-row">
+                            <span className="composer-label">
+                              {locale === 'vi' ? 'Nhóm xuất' : 'LG'}
+                            </span>
+                            <div className="composer-chips" role="group">
+                              {(['Cl', 'Br', 'I'] as Sn2LeavingId[]).map((lg) => (
+                                <button
+                                  key={lg}
+                                  type="button"
+                                  className={`mini-chip ${sn2Recipe.leaving === lg ? 'is-active' : ''}`}
+                                  aria-pressed={sn2Recipe.leaving === lg}
+                                  aria-label={`${locale === 'vi' ? 'Nhóm xuất' : 'Leaving group'} ${lg}`}
+                                  onClick={() => handleUpdateSn2({ leaving: lg })}
+                                >
+                                  <span className="lg-bond-chip">
+                                    <span className="chip-bond-line" aria-hidden="true" />
+                                    {lg}
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="composer-row">
+                            <span className="composer-label">
+                              {locale === 'vi' ? 'Tác nhân' : 'Nu⁻'}
+                            </span>
+                            <div className="composer-chips" role="group">
+                              {(
+                                [
+                                  ['OH', 'HO⁻'],
+                                  ['CN', 'CN⁻'],
+                                  ['SH', 'HS⁻'],
+                                  ['I', 'I⁻']
+                                ] as Array<[Sn2NucleophileId, string]>
+                              ).map(([id, lbl]) => (
+                                <button
+                                  key={id}
+                                  type="button"
+                                  className={`mini-chip ${sn2Recipe.nucleophile === id ? 'is-active' : ''}`}
+                                  aria-pressed={sn2Recipe.nucleophile === id}
+                                  onClick={() => handleUpdateSn2({ nucleophile: id })}
+                                >
+                                  {lbl}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </details>
                   </section>
                 )}
 
@@ -1554,73 +1675,6 @@ export const App: React.FC = () => {
                   onChangeT={handleScrub}
                 />
 
-                {!isIrcMode && isSn2Active && (
-                  <section className="monograph-section">
-                    <details className="details-disclosure sn2-composer-disclosure">
-                      <summary className="details-summary">
-                        <span>
-                          {locale === 'vi'
-                            ? `Đổi chất phản ứng (LG: ${sn2Recipe.leaving}, Nu⁻: ${sn2NuFormula})`
-                            : `Change reactants (LG: ${sn2Recipe.leaving}, Nu⁻: ${sn2NuFormula})`}
-                        </span>
-                        <ChevronDown size={14} className="details-chevron" aria-hidden="true" />
-                      </summary>
-                      <div className="details-content">
-                        <div className="composer-grid">
-                          <div className="composer-row">
-                            <span className="composer-label">
-                              {locale === 'vi' ? 'Nhóm xuất' : 'LG'}
-                            </span>
-                            <div className="composer-chips" role="group">
-                              {(['Cl', 'Br', 'I'] as Sn2LeavingId[]).map((lg) => (
-                                <button
-                                  key={lg}
-                                  type="button"
-                                  className={`mini-chip ${sn2Recipe.leaving === lg ? 'is-active' : ''}`}
-                                  aria-pressed={sn2Recipe.leaving === lg}
-                                  aria-label={`${locale === 'vi' ? 'Nhóm xuất' : 'Leaving group'} ${lg}`}
-                                  onClick={() => handleUpdateSn2({ leaving: lg })}
-                                >
-                                  <span className="lg-bond-chip">
-                                    <span className="chip-bond-line" aria-hidden="true" />
-                                    {lg}
-                                  </span>
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-
-                          <div className="composer-row">
-                            <span className="composer-label">
-                              {locale === 'vi' ? 'Tác nhân' : 'Nu⁻'}
-                            </span>
-                            <div className="composer-chips" role="group">
-                              {(
-                                [
-                                  ['OH', 'HO⁻'],
-                                  ['CN', 'CN⁻'],
-                                  ['SH', 'HS⁻'],
-                                  ['I', 'I⁻']
-                                ] as Array<[Sn2NucleophileId, string]>
-                              ).map(([id, lbl]) => (
-                                <button
-                                  key={id}
-                                  type="button"
-                                  className={`mini-chip ${sn2Recipe.nucleophile === id ? 'is-active' : ''}`}
-                                  aria-pressed={sn2Recipe.nucleophile === id}
-                                  onClick={() => handleUpdateSn2({ nucleophile: id })}
-                                >
-                                  {lbl}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    </details>
-                  </section>
-                )}
-
                 {locale === 'en' && !isIrcMode && !isSn2Active && enDetailsError && (
                   <div className="warning-inline">
                     <span>English monograph details failed to load. </span>
@@ -1646,7 +1700,7 @@ export const App: React.FC = () => {
                 )}
 
                 {!isIrcMode && hasActiveReactionMatch && (
-                  <section className="monograph-section">
+                  <section className="monograph-section self-check-section">
                     <details
                       className="details-disclosure self-check-disclosure"
                       open={selfCheckOpen}

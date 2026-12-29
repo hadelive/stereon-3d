@@ -1004,71 +1004,6 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
             </div>
           </div>
 
-          <div className="stage-float-tr" role="toolbar">
-            <button
-              type="button"
-              className={`hud-btn ${effectiveShowHybrids ? 'is-active' : ''}`}
-              aria-pressed={effectiveShowHybrids}
-              disabled={!hybridSpec.supported}
-              title={
-                !hybridSpec.supported
-                  ? locale === 'vi'
-                    ? 'Không phủ orbital lai hoá d cho SN 5–6'
-                    : 'No d-hybrid overlay for SN 5–6'
-                  : undefined
-              }
-              onClick={() => setShowHybrids((v) => !v)}
-            >
-              <Layers size={14} aria-hidden="true" />
-              <span>{locale === 'vi' ? 'Lai hoá + π' : 'Hybrids + π'}</span>
-            </button>
-            <button
-              type="button"
-              className={`hud-btn ${showAngles ? 'is-active' : ''}`}
-              aria-pressed={showAngles}
-              onClick={() => setShowAngles((v) => !v)}
-            >
-              <Compass size={14} aria-hidden="true" />
-              <span>{locale === 'vi' ? 'Góc 3D' : 'Angles'}</span>
-            </button>
-            <button
-              type="button"
-              className={`hud-btn ${showLonePairs ? 'is-active' : ''}`}
-              aria-pressed={showLonePairs}
-              onClick={() => setShowLonePairs((v) => !v)}
-            >
-              <Orbit size={14} aria-hidden="true" />
-              <span>{strings.showLonePairs}</span>
-            </button>
-            <button
-              type="button"
-              className={`hud-btn ${showDipole ? 'is-active' : ''}`}
-              aria-pressed={showDipole}
-              onClick={() => setShowDipole((v) => !v)}
-            >
-              <ArrowUpRight size={14} aria-hidden="true" />
-              <span>{strings.showDipole}</span>
-            </button>
-            <button
-              type="button"
-              className={`hud-btn ${autoRotate ? 'is-active' : ''}`}
-              aria-pressed={autoRotate}
-              onClick={() => setAutoRotate((v) => !v)}
-            >
-              <RefreshCw size={13} aria-hidden="true" />
-              <span>{strings.autoRotate}</span>
-            </button>
-            <button
-              type="button"
-              className="hud-btn"
-              aria-label={strings.resetView}
-              title={strings.resetView}
-              onClick={() => setResetSignal((n) => n + 1)}
-            >
-              <RotateCcw size={13} aria-hidden="true" />
-            </button>
-          </div>
-
           <div className="viewport-labels" aria-hidden="true">
             <div ref={angleTagRef} className="angle-tag">
               {solved.angleDeg.toFixed(1)}°
@@ -1093,6 +1028,71 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
               ? 'Thêm hoặc bớt liên kết và cặp e tự do bên phải để xem góc liên kết tự đẩy trong 3D'
               : 'Add or remove bonds and lone pairs on the right to watch the 3D geometry relax live'}
           </div>
+        </div>
+
+        <div className="stage-tools" role="toolbar" aria-label={locale === 'vi' ? 'Công cụ 3D' : '3D tools'}>
+          <button
+            type="button"
+            className={`hud-btn ${effectiveShowHybrids ? 'is-active' : ''}`}
+            aria-pressed={effectiveShowHybrids}
+            disabled={!hybridSpec.supported}
+            title={
+              !hybridSpec.supported
+                ? locale === 'vi'
+                  ? 'Không phủ orbital lai hoá d cho SN 5–6'
+                  : 'No d-hybrid overlay for SN 5–6'
+                : undefined
+            }
+            onClick={() => setShowHybrids((v) => !v)}
+          >
+            <Layers size={14} aria-hidden="true" />
+            <span>{locale === 'vi' ? 'Lai hoá + π' : 'Hybrids + π'}</span>
+          </button>
+          <button
+            type="button"
+            className={`hud-btn ${showAngles ? 'is-active' : ''}`}
+            aria-pressed={showAngles}
+            onClick={() => setShowAngles((v) => !v)}
+          >
+            <Compass size={14} aria-hidden="true" />
+            <span>{locale === 'vi' ? 'Góc 3D' : 'Angles'}</span>
+          </button>
+          <button
+            type="button"
+            className={`hud-btn ${showLonePairs ? 'is-active' : ''}`}
+            aria-pressed={showLonePairs}
+            onClick={() => setShowLonePairs((v) => !v)}
+          >
+            <Orbit size={14} aria-hidden="true" />
+            <span>{strings.showLonePairs}</span>
+          </button>
+          <button
+            type="button"
+            className={`hud-btn ${showDipole ? 'is-active' : ''}`}
+            aria-pressed={showDipole}
+            onClick={() => setShowDipole((v) => !v)}
+          >
+            <ArrowUpRight size={14} aria-hidden="true" />
+            <span>{strings.showDipole}</span>
+          </button>
+          <button
+            type="button"
+            className={`hud-btn ${autoRotate ? 'is-active' : ''}`}
+            aria-pressed={autoRotate}
+            onClick={() => setAutoRotate((v) => !v)}
+          >
+            <RefreshCw size={13} aria-hidden="true" />
+            <span>{strings.autoRotate}</span>
+          </button>
+          <button
+            type="button"
+            className="hud-btn"
+            aria-label={strings.resetView}
+            title={strings.resetView}
+            onClick={() => setResetSignal((n) => n + 1)}
+          >
+            <RotateCcw size={13} aria-hidden="true" />
+          </button>
         </div>
 
         <div className="studio-bottom-strip">

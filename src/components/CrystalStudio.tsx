@@ -1034,104 +1034,6 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
             </div>
           </div>
 
-          <div className="stage-float-tr" role="toolbar">
-            {crystal.id === 'fcc' && (
-              <button
-                type="button"
-                className={`hud-btn ${activeVoids !== 'none' ? 'is-active' : ''}`}
-                aria-pressed={activeVoids !== 'none'}
-                onClick={() => {
-                  const next: FccVoidMode =
-                    activeVoids === 'none'
-                      ? 'both'
-                      : activeVoids === 'both'
-                        ? 'oct'
-                        : activeVoids === 'oct'
-                          ? 'tet'
-                          : 'none';
-                  setVoidsMode(next);
-                }}
-              >
-                <Layers size={14} aria-hidden="true" />
-                <span>
-                  {activeVoids === 'none'
-                    ? locale === 'vi'
-                      ? 'Hốc tinh thể'
-                      : 'FCC Voids'
-                    : activeVoids === 'both'
-                      ? locale === 'vi'
-                        ? 'Hốc: Bát + Tứ diện'
-                        : 'Voids: Oct + Tet'
-                      : activeVoids === 'oct'
-                        ? locale === 'vi'
-                          ? 'Hốc bát diện (4)'
-                          : 'Octahedral (4)'
-                        : locale === 'vi'
-                          ? 'Hốc tứ diện (8)'
-                          : 'Tetrahedral (8)'}
-                </span>
-              </button>
-            )}
-            {crystal.id === 'diamond' && (
-              <button
-                type="button"
-                className={`hud-btn ${cageActive ? 'is-active' : ''}`}
-                aria-pressed={cageActive}
-                onClick={() => {
-                  if (!showAdamantane) {
-                    savedLatticeRef.current = { explode, slice, supercell };
-                    setShowAdamantane(true);
-                  } else {
-                    setShowAdamantane(false);
-                    setExplode(savedLatticeRef.current.explode);
-                    setSlice(savedLatticeRef.current.slice);
-                    setSupercell(savedLatticeRef.current.supercell);
-                  }
-                }}
-              >
-                <Hexagon size={14} aria-hidden="true" />
-                <span>{locale === 'vi' ? 'Khung adamantan' : 'Adamantane cage'}</span>
-              </button>
-            )}
-            <button
-              type="button"
-              className={`hud-btn ${showBox ? 'is-active' : ''}`}
-              aria-pressed={showBox}
-              onClick={() => setShowBox((v) => !v)}
-            >
-              <Box size={14} aria-hidden="true" />
-              <span>{strings.unitCellBox}</span>
-            </button>
-            <button
-              type="button"
-              className={`hud-btn ${effectiveSupercell ? 'is-active' : ''}`}
-              aria-pressed={effectiveSupercell}
-              disabled={cageActive || crystal.id === 'hcp'}
-              onClick={() => setSupercell((v) => !v)}
-            >
-              <Grid2x2 size={14} aria-hidden="true" />
-              <span>{strings.supercellLabel}</span>
-            </button>
-            <button
-              type="button"
-              className={`hud-btn ${autoRotate ? 'is-active' : ''}`}
-              aria-pressed={autoRotate}
-              onClick={() => setAutoRotate((v) => !v)}
-            >
-              <RefreshCw size={13} aria-hidden="true" />
-              <span>{strings.autoRotate}</span>
-            </button>
-            <button
-              type="button"
-              className="hud-btn"
-              aria-label={strings.resetView}
-              title={strings.resetView}
-              onClick={() => setResetSignal((n) => n + 1)}
-            >
-              <RotateCcw size={13} aria-hidden="true" />
-            </button>
-          </div>
-
           {overlay}
           {contextLost && (
             <div className="webgl-recovery-banner" role="alert">
@@ -1146,6 +1048,104 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
             </div>
           )}
           <div className="canvas-whisper">{crystalLabels[crystal.id]}</div>
+        </div>
+
+        <div className="stage-tools" role="toolbar" aria-label={locale === 'vi' ? 'Công cụ 3D' : '3D tools'}>
+          {crystal.id === 'fcc' && (
+            <button
+              type="button"
+              className={`hud-btn ${activeVoids !== 'none' ? 'is-active' : ''}`}
+              aria-pressed={activeVoids !== 'none'}
+              onClick={() => {
+                const next: FccVoidMode =
+                  activeVoids === 'none'
+                    ? 'both'
+                    : activeVoids === 'both'
+                      ? 'oct'
+                      : activeVoids === 'oct'
+                        ? 'tet'
+                        : 'none';
+                setVoidsMode(next);
+              }}
+            >
+              <Layers size={14} aria-hidden="true" />
+              <span>
+                {activeVoids === 'none'
+                  ? locale === 'vi'
+                    ? 'Hốc tinh thể'
+                    : 'FCC Voids'
+                  : activeVoids === 'both'
+                    ? locale === 'vi'
+                      ? 'Hốc: Bát + Tứ diện'
+                      : 'Voids: Oct + Tet'
+                    : activeVoids === 'oct'
+                      ? locale === 'vi'
+                        ? 'Hốc bát diện (4)'
+                        : 'Octahedral (4)'
+                      : locale === 'vi'
+                        ? 'Hốc tứ diện (8)'
+                        : 'Tetrahedral (8)'}
+              </span>
+            </button>
+          )}
+          {crystal.id === 'diamond' && (
+            <button
+              type="button"
+              className={`hud-btn ${cageActive ? 'is-active' : ''}`}
+              aria-pressed={cageActive}
+              onClick={() => {
+                if (!showAdamantane) {
+                  savedLatticeRef.current = { explode, slice, supercell };
+                  setShowAdamantane(true);
+                } else {
+                  setShowAdamantane(false);
+                  setExplode(savedLatticeRef.current.explode);
+                  setSlice(savedLatticeRef.current.slice);
+                  setSupercell(savedLatticeRef.current.supercell);
+                }
+              }}
+            >
+              <Hexagon size={14} aria-hidden="true" />
+              <span>{locale === 'vi' ? 'Khung adamantan' : 'Adamantane cage'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className={`hud-btn ${showBox ? 'is-active' : ''}`}
+            aria-pressed={showBox}
+            onClick={() => setShowBox((v) => !v)}
+          >
+            <Box size={14} aria-hidden="true" />
+            <span>{strings.unitCellBox}</span>
+          </button>
+          <button
+            type="button"
+            className={`hud-btn ${effectiveSupercell ? 'is-active' : ''}`}
+            aria-pressed={effectiveSupercell}
+            disabled={cageActive || crystal.id === 'hcp'}
+            onClick={() => setSupercell((v) => !v)}
+          >
+            <Grid2x2 size={14} aria-hidden="true" />
+            <span>{strings.supercellLabel}</span>
+          </button>
+          <button
+            type="button"
+            className={`hud-btn ${autoRotate ? 'is-active' : ''}`}
+            aria-pressed={autoRotate}
+            onClick={() => setAutoRotate((v) => !v)}
+          >
+            <RefreshCw size={13} aria-hidden="true" />
+            <span>{strings.autoRotate}</span>
+          </button>
+          <button
+            type="button"
+            className="hud-btn"
+            aria-label={strings.resetView}
+            title={strings.resetView}
+            onClick={() => setResetSignal((n) => n + 1)}
+          >
+            <RotateCcw size={13} aria-hidden="true" />
+          </button>
         </div>
 
         <div className="studio-bottom-strip crystal-controls-dock">

@@ -1677,52 +1677,6 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
             </div>
           </div>
 
-          <div className="stage-float-tr" role="toolbar">
-            {sample !== 'cyclohexane' && (
-              <button
-                type="button"
-                className={`hud-btn ${viewMode === 'newman' ? 'is-active' : ''}`}
-                aria-pressed={viewMode === 'newman'}
-                onClick={() => {
-                  onViewportChange?.();
-                  setViewMode((v) => (v === 'newman' ? 'default' : 'newman'));
-                }}
-              >
-                <Eye size={14} aria-hidden="true" />
-                <span>{locale === 'vi' ? 'Chiếu Newman' : 'Newman View'}</span>
-              </button>
-            )}
-            <button
-              type="button"
-              className={`hud-btn ${showVdw ? 'is-active' : ''}`}
-              aria-pressed={showVdw}
-              onClick={() => setShowVdw((v) => !v)}
-            >
-              <Layers size={14} aria-hidden="true" />
-              <span>{locale === 'vi' ? 'Vỏ vdW' : 'vdW Shell'}</span>
-            </button>
-            <button
-              type="button"
-              className="hud-btn"
-              onClick={() => void handleCopyChallengeLink()}
-            >
-              <Share2 size={14} aria-hidden="true" />
-              <span>{locale === 'vi' ? 'Thách đố bạn bè' : 'Challenge Friend'}</span>
-            </button>
-            <button
-              type="button"
-              className="hud-btn"
-              aria-label={locale === 'vi' ? 'Đặt lại góc nhìn' : 'Reset view'}
-              title={locale === 'vi' ? 'Đặt lại góc nhìn' : 'Reset view'}
-              onClick={() => {
-                onViewportChange?.();
-                setResetSignal((n) => n + 1);
-              }}
-            >
-              <RotateCcw size={13} aria-hidden="true" />
-            </button>
-          </div>
-
           {challengeToast && (
             <div className="share-toast" role="status" aria-live="polite">
               {challengeToast}
@@ -1750,6 +1704,52 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
           )}
 
           {overlay}
+        </div>
+
+        <div className="stage-tools" role="toolbar" aria-label={locale === 'vi' ? 'Công cụ 3D' : '3D tools'}>
+          {sample !== 'cyclohexane' && (
+            <button
+              type="button"
+              className={`hud-btn ${viewMode === 'newman' ? 'is-active' : ''}`}
+              aria-pressed={viewMode === 'newman'}
+              onClick={() => {
+                onViewportChange?.();
+                setViewMode((v) => (v === 'newman' ? 'default' : 'newman'));
+              }}
+            >
+              <Eye size={14} aria-hidden="true" />
+              <span>{locale === 'vi' ? 'Chiếu Newman' : 'Newman View'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className={`hud-btn ${showVdw ? 'is-active' : ''}`}
+            aria-pressed={showVdw}
+            onClick={() => setShowVdw((v) => !v)}
+          >
+            <Layers size={14} aria-hidden="true" />
+            <span>{locale === 'vi' ? 'Vỏ vdW' : 'vdW Shell'}</span>
+          </button>
+          <button
+            type="button"
+            className="hud-btn"
+            onClick={() => void handleCopyChallengeLink()}
+          >
+            <Share2 size={14} aria-hidden="true" />
+            <span>{locale === 'vi' ? 'Thách đố bạn bè' : 'Challenge Friend'}</span>
+          </button>
+          <button
+            type="button"
+            className="hud-btn"
+            aria-label={locale === 'vi' ? 'Đặt lại góc nhìn' : 'Reset view'}
+            title={locale === 'vi' ? 'Đặt lại góc nhìn' : 'Reset view'}
+            onClick={() => {
+              onViewportChange?.();
+              setResetSignal((n) => n + 1);
+            }}
+          >
+            <RotateCcw size={13} aria-hidden="true" />
+          </button>
         </div>
 
         {/* Bottom tactile control dock */}
