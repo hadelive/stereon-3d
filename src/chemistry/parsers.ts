@@ -1,5 +1,7 @@
 import { getElementStyle, normalizeElementSymbol } from './elements';
+import { MAX_STRUCTURE_FILE_BYTES } from './limits';
 export { getElementStyle, type ElementStyle as ExtendedElementStyle } from './elements';
+export { MAX_STRUCTURE_FILE_BYTES };
 
 export interface ParsedAtom {
   index: number;
@@ -54,7 +56,6 @@ export class LookupError extends Error {
   }
 }
 
-export const MAX_STRUCTURE_FILE_BYTES = 2 * 1024 * 1024; // 2 MB
 export const MAX_STRUCTURE_ATOMS = 500;
 const PUBCHEM_TIMEOUT_MS = 8000;
 

@@ -1,7 +1,7 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { Eye, Orbit, RefreshCw, RotateCcw } from 'lucide-react';
+import { ChevronDown, Eye, Orbit, RefreshCw, RotateCcw } from 'lucide-react';
 import type { Locale } from '../i18n';
 import type { CftGeometryId, ComplexId, CrystalFieldUrlState, DOrbitalId } from '../lessonState';
 import {
@@ -16,6 +16,12 @@ import {
 } from '../chemistry/crystalField';
 import { SelfCheckPanel } from './SelfCheckPanel';
 import { attachWebglContextLifecycle } from './webglLifecycle';
+import {
+  bumpRenderTelemetry,
+  createDemandRenderLoop,
+  DemandRenderLoop,
+  getCompactRenderProfile
+} from './webglRenderLoop';
 
 interface CrystalFieldLabProps {
   locale: Locale;
@@ -184,6 +190,20 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
     cyl: THREE.CylinderGeometry;
   } | null>(null);
   const ligandDisposablesRef = useRef<THREE.Material[]>([]);
+  const axialLigandsRef = useRef<{
+    axBondMat: THREE.MeshPhysicalMaterial | null;
+    items: Array<{
+      slotIndex: number;
+      coordCyl: THREE.Mesh;
+      donorMesh: THREE.Mesh;
+      auxItems: Array<{
+        sphere: THREE.Mesh;
+        bond: THREE.Mesh;
+        offset: THREE.Vector3;
+      }>;
+    }>;
+  }>({ axBondMat: null, items: [] });
+  const renderLoopRef = useRef<DemandRenderLoop | null>(null);
   const contextLostRef = useRef<boolean>(false);
   const drawingActiveRef = useRef<boolean>(drawingActive);
   drawingActiveRef.current = drawingActive;
@@ -203,7 +223,8 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
     const tanV = Math.tan(vFov / 2);
     const tanH = tanV * aspect;
 
-    const maxRadius = 2.55 * (1 + activeElongation) + (complex.ligandKind === 'CN' ? 1.25 : 0.95);
+    const maxRadius =
+      2.55 * (complex.supportsJahnTeller ? 1.3 : 1) + (complex.ligandKind === 'CN' ? 1.25 : 0.95);
     const dist = Math.max(8.4, (maxRadius / tanV) * 1.18, (maxRadius / tanH) * 1.12);
     const dir = new THREE.Vector3(5.4, 3.8, 6.2).normalize();
     cam.position.copy(dir.multiplyScalar(dist));
@@ -211,7 +232,7 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
     ctrl.update();
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
@@ -221,13 +242,14 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
 
     const width = Math.max(container.clientWidth, 320);
     const height = Math.max(container.clientHeight, 320);
+    const profile = getCompactRenderProfile(width, 1024);
 
     const camera = new THREE.PerspectiveCamera(36, width / height, 0.1, 100);
     camera.position.set(5.4, 3.8, 6.2);
     cameraRef.current = camera;
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, profile.maxDpr));
     renderer.setSize(width, height);
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -243,6 +265,7 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
       onRestored: () => {
         contextLostRef.current = false;
         setContextLost(false);
+        renderLoopRef.current?.requestRender();
       }
     });
 
@@ -253,14 +276,21 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
     controls.maxDistance = 24;
     controls.update();
     controlsRef.current = controls;
-    const onControlStart = () => onViewportChangeRef.current?.();
+    const onControlStart = () => {
+      onViewportChangeRef.current?.();
+      renderLoopRef.current?.requestRender(450);
+    };
+    const onControlChange = () => renderLoopRef.current?.requestRender();
+    const onControlEnd = () => renderLoopRef.current?.requestRender(450);
     controls.addEventListener('start', onControlStart);
+    controls.addEventListener('change', onControlChange);
+    controls.addEventListener('end', onControlEnd);
 
     scene.add(new THREE.HemisphereLight(0xfffdf8, 0xd4cdc0, 1.15));
     const key = new THREE.DirectionalLight(0xfff9ee, 1.72);
     key.position.set(6, 10, 6);
     key.castShadow = true;
-    key.shadow.mapSize.set(1024, 1024);
+    key.shadow.mapSize.set(profile.shadowMapSize, profile.shadowMapSize);
     scene.add(key);
 
     const fill = new THREE.DirectionalLight(0xdbeafe, 0.72);
@@ -334,40 +364,46 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
     });
 
     const cache = orbitalGeoCacheRef.current;
-    D_ORBITALS.forEach((orb) => {
-      const data = buildDOrbitalMeshData(orb.id, 1.95, 56, 112);
-      cache.set(orb.id, {
-        pos: buildPhaseBufferGeo(data.positivePositions, data.positiveIndices),
-        neg: buildPhaseBufferGeo(data.negativePositions, data.negativeIndices)
-      });
-    });
 
-    let rafId = 0;
-    const renderLoop = () => {
-      rafId = requestAnimationFrame(renderLoop);
-      if (document.hidden || contextLostRef.current) return;
+    const demandLoop = createDemandRenderLoop(() => {
+      if (document.hidden || contextLostRef.current) return false;
       controls.enabled = !drawingActiveRef.current;
       controls.update();
       renderer.render(scene, camera);
+      bumpRenderTelemetry();
+      return false;
+    });
+    renderLoopRef.current = demandLoop;
+    demandLoop.requestRender();
+
+    const onVisibilityChange = () => {
+      if (!document.hidden) demandLoop.requestRender();
     };
-    renderLoop();
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     const onResize = () => {
       const w = Math.max(container.clientWidth, 320);
       const h = Math.max(container.clientHeight, 320);
+      const nextProfile = getCompactRenderProfile(w, 1024);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, nextProfile.maxDpr));
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
       fitCameraRef.current();
+      demandLoop.requestRender();
     };
     const ro = new ResizeObserver(onResize);
     ro.observe(container);
 
     return () => {
-      cancelAnimationFrame(rafId);
+      demandLoop.dispose();
+      renderLoopRef.current = null;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       ro.disconnect();
       detachLifecycle();
       controls.removeEventListener('start', onControlStart);
+      controls.removeEventListener('change', onControlChange);
+      controls.removeEventListener('end', onControlEnd);
       controls.dispose();
       key.shadow.map?.dispose();
       while (orbitalGroup.children.length > 0) {
@@ -386,6 +422,7 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
       });
       ligandDisposablesRef.current.forEach((m) => m.dispose());
       ligandDisposablesRef.current = [];
+      axialLigandsRef.current = { axBondMat: null, items: [] };
       metalMat.dispose();
       sphereGeo.dispose();
       cylGeo.dispose();
@@ -402,8 +439,19 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
 
   useEffect(() => {
     const group = orbitalGroupRef.current;
-    const geos = orbitalGeoCacheRef.current.get(orbitalId);
-    if (!group || !geos) return;
+    if (!group) return;
+
+    // Lazy-build each d-orbital surface only on first selection (saves ~1.5 MB of buffer work at mount)
+    const cache = orbitalGeoCacheRef.current;
+    let geos = cache.get(orbitalId);
+    if (!geos) {
+      const data = buildDOrbitalMeshData(orbitalId, 1.95, 56, 112);
+      geos = {
+        pos: buildPhaseBufferGeo(data.positivePositions, data.positiveIndices),
+        neg: buildPhaseBufferGeo(data.negativePositions, data.negativeIndices)
+      };
+      cache.set(orbitalId, geos);
+    }
 
     while (group.children.length > 0) {
       const child = group.children[0] as THREE.Mesh;
@@ -450,8 +498,13 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
       new THREE.Mesh(geos.pos, wirePosMat),
       new THREE.Mesh(geos.neg, wireNegMat)
     );
+    renderLoopRef.current?.requestRender();
   }, [orbitalId]);
 
+  const activeElongationRef = useRef<number>(activeElongation);
+  activeElongationRef.current = activeElongation;
+
+  // Build ligand meshes only when the complex or ligand visibility changes (never on JT elongation drag)
   useEffect(() => {
     const group = ligandGroupRef.current;
     const shared = sharedGeoRef.current;
@@ -465,12 +518,17 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
     }
     ligandDisposablesRef.current.forEach((m) => m.dispose());
     ligandDisposablesRef.current = [];
+    axialLigandsRef.current = { axBondMat: null, items: [] };
 
     group.visible = showLigands;
-    if (!showLigands) return;
+    if (!showLigands) {
+      renderLoopRef.current?.requestRender();
+      return;
+    }
 
     const eqDist = 2.55;
-    const donors = complexDonorPositions(complex.geometry, eqDist, activeElongation);
+    const initElong = activeElongationRef.current;
+    const donors = complexDonorPositions(complex.geometry, eqDist, initElong);
 
     const donorColor =
       complex.donorElement === 'O'
@@ -503,7 +561,7 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
       roughness: 0.36
     });
     const axBondMat = new THREE.MeshPhysicalMaterial({
-      color: activeElongation > 0.02 ? 0xc84324 : 0x64748b,
+      color: initElong > 0.02 ? 0xc84324 : 0x64748b,
       roughness: 0.36
     });
     const ligBondMat = new THREE.MeshPhysicalMaterial({
@@ -513,6 +571,7 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
     ligandDisposablesRef.current.push(donorMat, clCisMat, auxMat, eqBondMat, axBondMat, ligBondMat);
 
     const origin = new THREE.Vector3(0, 0, 0);
+    const axialItems: typeof axialLigandsRef.current.items = [];
 
     donors.forEach((d) => {
       const p = new THREE.Vector3(...d.pos);
@@ -520,7 +579,7 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
       const isCisCl = complex.ligandKind === 'NH3-Cl' && d.slotIndex >= 2;
 
       const coordCyl = new THREE.Mesh(shared.cyl, d.isAxial ? axBondMat : eqBondMat);
-      setCylinderBetween(coordCyl, origin, p, d.isAxial && activeElongation > 0.02 ? 0.045 : 0.06);
+      setCylinderBetween(coordCyl, origin, p, d.isAxial && initElong > 0.02 ? 0.045 : 0.06);
       group.add(coordCyl);
 
       const donorMesh = new THREE.Mesh(shared.sphere, isCisCl ? clCisMat : donorMat);
@@ -529,14 +588,18 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
       donorMesh.castShadow = true;
       group.add(donorMesh);
 
+      const auxItems: Array<{ sphere: THREE.Mesh; bond: THREE.Mesh; offset: THREE.Vector3 }> = [];
+
       if (complex.ligandKind === 'CN') {
-        const nPos = p.clone().addScaledVector(dir, 1.02);
+        const offset = dir.clone().multiplyScalar(1.02);
+        const nPos = p.clone().add(offset);
         const nMesh = new THREE.Mesh(shared.sphere, auxMat);
         nMesh.position.copy(nPos);
         nMesh.scale.setScalar(0.26);
         const cnBond = new THREE.Mesh(shared.cyl, ligBondMat);
         setCylinderBetween(cnBond, p, nPos, 0.065);
         group.add(nMesh, cnBond);
+        auxItems.push({ sphere: nMesh, bond: cnBond, offset });
       } else if (complex.ligandKind === 'H2O' || (complex.ligandKind === 'NH3-Cl' && !isCisCl)) {
         const perp = new THREE.Vector3(0, 0, 1);
         if (Math.abs(dir.dot(perp)) > 0.9) perp.set(1, 0, 0);
@@ -545,29 +608,68 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
         const countH = complex.ligandKind === 'NH3-Cl' ? 3 : 2;
         for (let k = 0; k < countH; k++) {
           const ang = countH === 2 ? k * Math.PI : (k * 2 * Math.PI) / 3;
-          const hPos = p
-            .clone()
+          const offset = new THREE.Vector3()
             .addScaledVector(dir, 0.56)
             .addScaledVector(perp, Math.cos(ang) * 0.68)
             .addScaledVector(perp2, Math.sin(ang) * 0.68);
+          const hPos = p.clone().add(offset);
           const hm = new THREE.Mesh(shared.sphere, auxMat);
           hm.position.copy(hPos);
           hm.scale.setScalar(0.16);
           const hb = new THREE.Mesh(shared.cyl, ligBondMat);
           setCylinderBetween(hb, p, hPos, 0.04);
           group.add(hm, hb);
+          auxItems.push({ sphere: hm, bond: hb, offset });
         }
       }
+
+      if (d.isAxial) {
+        axialItems.push({ slotIndex: d.slotIndex, coordCyl, donorMesh, auxItems });
+      }
     });
-  }, [complex, activeElongation, showLigands]);
+
+    axialLigandsRef.current = { axBondMat, items: axialItems };
+    renderLoopRef.current?.requestRender();
+  }, [complex, showLigands]);
+
+  // Update Jahn-Teller axial ligand positions & bond style in place (zero material churn, no camera jump!)
+  useEffect(() => {
+    const { axBondMat, items } = axialLigandsRef.current;
+    if (!axBondMat || items.length === 0) return;
+
+    axBondMat.color.setHex(activeElongation > 0.02 ? 0xc84324 : 0x64748b);
+    const donors = complexDonorPositions(complex.geometry, 2.55, activeElongation);
+    const origin = new THREE.Vector3(0, 0, 0);
+    const bondRadius = activeElongation > 0.02 ? 0.045 : 0.06;
+
+    for (const item of items) {
+      const donor = donors.find((d) => d.slotIndex === item.slotIndex);
+      if (!donor) continue;
+      const p = new THREE.Vector3(...donor.pos);
+      item.donorMesh.position.copy(p);
+      setCylinderBetween(item.coordCyl, origin, p, bondRadius);
+      for (const aux of item.auxItems) {
+        const auxPos = p.clone().add(aux.offset);
+        aux.sphere.position.copy(auxPos);
+        setCylinderBetween(aux.bond, p, auxPos, complex.ligandKind === 'CN' ? 0.065 : 0.04);
+      }
+    }
+    renderLoopRef.current?.requestRender();
+  }, [complex.geometry, complex.ligandKind, activeElongation]);
 
   useEffect(() => {
     if (axesGroupRef.current) axesGroupRef.current.visible = showAxes;
+    renderLoopRef.current?.requestRender();
   }, [showAxes]);
 
   useEffect(() => {
     fitCameraRef.current();
-  }, [complex.id, activeElongation, resetSignal]);
+    renderLoopRef.current?.requestRender();
+  }, [complex.id, resetSignal]);
+
+  useEffect(() => {
+    renderLoopRef.current?.requestRender();
+  }, [drawingActive]);
 
   const showJtSplit = complex.supportsJahnTeller && activeElongation > 0;
 
@@ -673,12 +775,6 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
               </button>
             </div>
           )}
-
-          <div className="canvas-whisper">
-            {locale === 'vi'
-              ? 'Xanh (+) / Hổ phách (−) biểu thị pha hàm sóng, không phải điện tích. Trục thẳng đứng là ±z.'
-              : 'Blue (+) / Amber (−) indicate wavefunction phase, not electrical charge. Vertical axis is ±z.'}
-          </div>
         </div>
 
         <div className="reaction-ruler-dock">
@@ -703,6 +799,22 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
                 </button>
               ))}
             </div>
+          </div>
+
+          <div className="cft-phase-strip bond-key--phase" role="note">
+            <span className="phase-pair">
+              <span className="phase-circle phase-circle--pos" aria-hidden="true" />
+              <span>{locale === 'vi' ? 'Xanh (+)' : 'Blue (+)'}</span>
+            </span>
+            <span className="phase-pair">
+              <span className="phase-circle phase-circle--neg" aria-hidden="true" />
+              <span>{locale === 'vi' ? 'Hổ phách (−)' : 'Amber (−)'}</span>
+            </span>
+            <span className="muted-note">
+              {locale === 'vi'
+                ? 'Pha hàm sóng (không phải điện tích), trục thẳng đứng ±z'
+                : 'Wavefunction phase (not electrical charge), vertical axis ±z'}
+            </span>
           </div>
         </div>
       </section>
@@ -781,39 +893,49 @@ export const CrystalFieldLab: React.FC<CrystalFieldLabProps> = ({
             </div>
 
             {geometry === 'oh' && (complex.metal === 'Fe²⁺' || complex.metal === 'Fe³⁺') && (
-              <div className="spectro-box">
-                <span className="stat-label">
-                  {locale === 'vi'
-                    ? 'Dãy phổ hoá học (yếu → mạnh, bấm để đổi HS ↔ LS):'
-                    : 'Spectrochemical series (weak → strong, click to toggle HS ↔ LS):'}
-                </span>
-                <div className="composer-chips" role="group" aria-label="Spectrochemical series">
-                  {SPECTROCHEMICAL_SERIES.map((entry) => {
-                    const isActive =
-                      (complex.ligandKind === 'F' && entry.id === 'F') ||
-                      (complex.ligandKind === 'H2O' && entry.id === 'H2O') ||
-                      (complex.ligandKind === 'CN' && entry.id === 'CN');
-                    return (
-                      <button
-                        key={entry.id}
-                        type="button"
-                        className={`mini-chip ${isActive ? 'is-active' : ''}`}
-                        title={entry.note[locale]}
-                        onClick={() => {
-                          if (complex.metal === 'Fe²⁺') {
-                            setComplexId(entry.fe2Spin === 'LS' ? 'fe-cn-4' : 'fe-h2o-2');
-                          } else {
-                            setComplexId(entry.fe3Spin === 'LS' ? 'fe-cn-3' : 'fe-f-3');
-                          }
-                          setElongation(0);
-                        }}
-                      >
-                        {entry.label}
-                      </button>
-                    );
-                  })}
+              <details className="details-disclosure spectro-box">
+                <summary className="details-summary">
+                  <span>
+                    {locale === 'vi'
+                      ? 'Dãy phổ hoá học (yếu → mạnh)'
+                      : 'Spectrochemical series (weak → strong)'}
+                  </span>
+                  <ChevronDown size={14} className="details-chevron" aria-hidden="true" />
+                </summary>
+                <div className="details-content">
+                  <p className="body-copy-sm">
+                    {locale === 'vi'
+                      ? 'Chọn phối tử để chuyển sang phức đại diện Fe²⁺ / Fe³⁺ có trạng thái spin cao (HS) hoặc spin thấp (LS) tương ứng.'
+                      : 'Select a ligand to switch to the representative Fe²⁺ / Fe³⁺ high-spin (HS) or low-spin (LS) complex.'}
+                  </p>
+                  <div className="composer-chips" role="group" aria-label="Spectrochemical series">
+                    {SPECTROCHEMICAL_SERIES.map((entry) => {
+                      const isActive =
+                        (complex.ligandKind === 'F' && entry.id === 'F') ||
+                        (complex.ligandKind === 'H2O' && entry.id === 'H2O') ||
+                        (complex.ligandKind === 'CN' && entry.id === 'CN');
+                      return (
+                        <button
+                          key={entry.id}
+                          type="button"
+                          className={`mini-chip ${isActive ? 'is-active' : ''}`}
+                          title={entry.note[locale]}
+                          onClick={() => {
+                            if (complex.metal === 'Fe²⁺') {
+                              setComplexId(entry.fe2Spin === 'LS' ? 'fe-cn-4' : 'fe-h2o-2');
+                            } else {
+                              setComplexId(entry.fe3Spin === 'LS' ? 'fe-cn-3' : 'fe-f-3');
+                            }
+                            setElongation(0);
+                          }}
+                        >
+                          {entry.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
+              </details>
             )}
 
             {complex.supportsJahnTeller && (

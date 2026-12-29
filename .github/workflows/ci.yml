@@ -37,8 +37,8 @@ jobs:
             let total = 0;
             for (const file of visited) {
               if (!file.endsWith(".js")) continue;
-              if (/ChiralityLab|CrystalFieldLab|PathwayStudio|ConformationLab/.test(file)) {
-                throw new Error("Lazy lesson chunk leaked into eager graph: " + file);
+              if (/ChiralityLab|CrystalFieldLab|PathwayStudio|ConformationLab|SelfCheckPanel|e2Antiperiplanar|dielsAlderEndo|carbonylBurgiDunitz|aldolZimmermanTraxler|ptSquarePlanar|ircTrajectory|reactionDetails/.test(file)) {
+                throw new Error("Lazy chunk leaked into eager graph: " + file);
               }
               const gz = zlib.gzipSync(fs.readFileSync("dist/" + file)).length;
               console.log(file, (gz / 1024).toFixed(2), "KiB gzip");

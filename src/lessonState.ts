@@ -1,4 +1,4 @@
-import { REACTIONS, getReactionById } from './chemistry';
+import { resolveReactionId } from './chemistry/reactionMeta';
 import {
   Sn2LeavingId,
   Sn2NucleophileId,
@@ -184,7 +184,7 @@ export function parseLessonStateFromSearch(search: string): LessonUrlState {
   const present = params.get('view') === 'present';
 
   const rxnParam = params.get('rxn');
-  const rxnId = rxnParam === 'irc' ? 'irc' : getReactionById(rxnParam ?? REACTIONS[0].id).id;
+  const rxnId = rxnParam === 'irc' ? 'irc' : resolveReactionId(rxnParam);
 
   const subP = params.get('sub');
   const lgP = params.get('lg');

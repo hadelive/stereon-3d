@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { ArrowLeft, ArrowRight, Hexagon, Loader2, RefreshCw, RotateCcw, Search, Tag } from 'lucide-react';
@@ -19,6 +19,12 @@ import { getElementStyle } from '../chemistry/elements';
 import { fetchMoleculeFromPubChem, formatLookupError, ParsedMolecule } from '../chemistry/parsers';
 import { buildCacheKey, getCachedMolecule, putCachedMolecule } from '../chemistry/moleculeCache';
 import { attachWebglContextLifecycle } from './webglLifecycle';
+import {
+  bumpRenderTelemetry,
+  createDemandRenderLoop,
+  DemandRenderLoop,
+  getCompactRenderProfile
+} from './webglRenderLoop';
 
 interface PathwayStudioProps {
   locale: Locale;
@@ -301,6 +307,7 @@ export const PathwayStudio: React.FC<PathwayStudioProps> = ({
   } | null>(null);
   const disposablesRef = useRef<THREE.Material[]>([]);
   const contextLostRef = useRef<boolean>(false);
+  const renderLoopRef = useRef<DemandRenderLoop | null>(null);
   const drawingActiveRef = useRef<boolean>(drawingActive);
   drawingActiveRef.current = drawingActive;
   const onViewportChangeRef = useRef(onViewportChange);
@@ -339,7 +346,7 @@ export const PathwayStudio: React.FC<PathwayStudioProps> = ({
     ctrl.update();
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
@@ -349,13 +356,14 @@ export const PathwayStudio: React.FC<PathwayStudioProps> = ({
 
     const width = Math.max(container.clientWidth, 320);
     const height = Math.max(container.clientHeight, 320);
+    const profile = getCompactRenderProfile(width, 1024);
 
     const camera = new THREE.PerspectiveCamera(36, width / height, 0.1, 100);
     camera.position.set(0.5, 4.6, 8.8);
     cameraRef.current = camera;
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, profile.maxDpr));
     renderer.setSize(width, height);
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -371,6 +379,7 @@ export const PathwayStudio: React.FC<PathwayStudioProps> = ({
       onRestored: () => {
         contextLostRef.current = false;
         setContextLost(false);
+        renderLoopRef.current?.requestRender();
       }
     });
 
@@ -381,14 +390,21 @@ export const PathwayStudio: React.FC<PathwayStudioProps> = ({
     controls.maxDistance = 34;
     controls.update();
     controlsRef.current = controls;
-    const onControlStart = () => onViewportChangeRef.current?.();
+    const onControlStart = () => {
+      onViewportChangeRef.current?.();
+      renderLoopRef.current?.requestRender(450);
+    };
+    const onControlChange = () => renderLoopRef.current?.requestRender();
+    const onControlEnd = () => renderLoopRef.current?.requestRender(450);
     controls.addEventListener('start', onControlStart);
+    controls.addEventListener('change', onControlChange);
+    controls.addEventListener('end', onControlEnd);
 
     scene.add(new THREE.HemisphereLight(0xfffdf8, 0xd4cdc0, 1.15));
     const key = new THREE.DirectionalLight(0xfff9ee, 1.72);
     key.position.set(5, 11, 7);
     key.castShadow = true;
-    key.shadow.mapSize.set(1024, 1024);
+    key.shadow.mapSize.set(profile.shadowMapSize, profile.shadowMapSize);
     scene.add(key);
 
     const fill = new THREE.DirectionalLight(0xdbeafe, 0.72);
@@ -421,14 +437,13 @@ export const PathwayStudio: React.FC<PathwayStudioProps> = ({
     };
 
     const proj = new THREE.Vector3();
-    let rafId = 0;
-    const renderLoop = () => {
-      rafId = requestAnimationFrame(renderLoop);
-      if (document.hidden || contextLostRef.current) return;
+    const demandLoop = createDemandRenderLoop(() => {
+      if (document.hidden || contextLostRef.current) return false;
 
       controls.enabled = !drawingActiveRef.current;
       controls.update();
       renderer.render(scene, camera);
+      bumpRenderTelemetry();
 
       const lblEl = labelLayerRef.current;
       const cur = liveStageRef.current;
@@ -452,25 +467,39 @@ export const PathwayStudio: React.FC<PathwayStudioProps> = ({
           el.style.transform = `translate(${sx.toFixed(1)}px, ${sy.toFixed(1)}px) translate(-50%, -50%)`;
         }
       }
+      return false;
+    });
+    renderLoopRef.current = demandLoop;
+    demandLoop.requestRender();
+
+    const onVisibilityChange = () => {
+      if (!document.hidden) demandLoop.requestRender();
     };
-    renderLoop();
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     const onResize = () => {
       const w = Math.max(container.clientWidth, 320);
       const h = Math.max(container.clientHeight, 320);
+      const nextProfile = getCompactRenderProfile(w, 1024);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, nextProfile.maxDpr));
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
       fitCameraRef.current();
+      demandLoop.requestRender();
     };
     const ro = new ResizeObserver(onResize);
     ro.observe(container);
 
     return () => {
-      cancelAnimationFrame(rafId);
+      demandLoop.dispose();
+      renderLoopRef.current = null;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       ro.disconnect();
       detachLifecycle();
       controls.removeEventListener('start', onControlStart);
+      controls.removeEventListener('change', onControlChange);
+      controls.removeEventListener('end', onControlEnd);
       controls.dispose();
       key.shadow.map?.dispose();
       disposablesRef.current.forEach((m) => m.dispose());
@@ -571,11 +600,17 @@ export const PathwayStudio: React.FC<PathwayStudioProps> = ({
     });
 
     disposablesRef.current = [...atomMats.values(), ...bondMats.values()];
+    renderLoopRef.current?.requestRender();
   }, [stage, route]);
 
   useEffect(() => {
     fitCameraRef.current();
+    renderLoopRef.current?.requestRender();
   }, [step, stage, resetSignal]);
+
+  useEffect(() => {
+    renderLoopRef.current?.requestRender();
+  }, [showCarbonNumbers, drawingActive]);
 
   const numberedCarbons = useMemo(
     () => stage.atoms.filter((a) => a.carbonNum !== undefined),
@@ -620,16 +655,15 @@ export const PathwayStudio: React.FC<PathwayStudioProps> = ({
           <div className="stage-float-tl">
             <nav className="float-index" aria-label={locale === 'vi' ? 'Chế độ phản ứng' : 'Reaction modes'}>
               <button type="button" className="float-tab" onClick={onSwitchToMechanisms}>
-                <span>{locale === 'vi' ? 'Cơ chế 3D' : 'Mechanisms'}</span>
+                <span>{locale === 'vi' ? 'Cơ chế 3D' : '3D Mechanisms'}</span>
               </button>
               {onSwitchToConformations && (
                 <button type="button" className="float-tab" onClick={onSwitchToConformations}>
-                  <span className="index-num">NEWMAN</span>
                   <span>{locale === 'vi' ? 'Cấu dạng 3D' : 'Conformations'}</span>
                 </button>
               )}
               <button type="button" className="float-tab is-active" aria-current="page">
-                <span>{locale === 'vi' ? 'Sơ đồ chuyển hoá 3D' : '3D Pathway Scheme'}</span>
+                <span>{locale === 'vi' ? 'Sơ đồ tổng hợp' : 'Pathway'}</span>
               </button>
             </nav>
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { FlipHorizontal2, Layers, Loader2, RefreshCw, RotateCcw, Search, Tag, Upload, X } from 'lucide-react';
@@ -21,6 +21,13 @@ import { buildCacheKey, getCachedMolecule, putCachedMolecule } from '../chemistr
 import { angleDeg, distance3 } from '../chemistry/math';
 import { Vec3 } from '../chemistry/types';
 import { attachWebglContextLifecycle } from './webglLifecycle';
+import {
+  bumpRenderTelemetry,
+  createDemandRenderLoop,
+  DemandRenderLoop,
+  getCompactRenderProfile,
+  syncShadowMapSize
+} from './webglRenderLoop';
 
 interface MoleculeExplorerProps {
   locale: Locale;
@@ -171,6 +178,8 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
   drawingActiveRef.current = drawingActive;
   const onViewportChangeRef = useRef(onViewportChange);
   onViewportChangeRef.current = onViewportChange;
+  const renderLoopRef = useRef<DemandRenderLoop | null>(null);
+  const maxRadiusRef = useRef<number>(2.0);
   const contextLostRef = useRef<boolean>(false);
   const [contextLost, setContextLost] = useState<boolean>(false);
 
@@ -302,8 +311,8 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
     await loadLocalStructureFile(file);
   };
 
-  // Initialize Three.js daylight studio once
-  useEffect(() => {
+  // Initialize Three.js daylight studio once (useLayoutEffect ensures clean OrbitControls disposal before DOM detach)
+  useLayoutEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
@@ -311,13 +320,14 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
     scene.fog = new THREE.Fog(0xf1eee7, 10, 32);
     const width = Math.max(container.clientWidth, 320);
     const height = Math.max(container.clientHeight, 320);
+    const profile = getCompactRenderProfile(width);
 
     const camera = new THREE.PerspectiveCamera(38, width / height, 0.1, 200);
     camera.position.set(0, 2.5, 9.5);
     cameraRef.current = camera;
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, profile.maxDpr));
     renderer.setSize(width, height);
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -332,6 +342,7 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
       onRestored: () => {
         contextLostRef.current = false;
         setContextLost(false);
+        renderLoopRef.current?.requestRender();
       }
     });
 
@@ -342,14 +353,21 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
     controls.maxDistance = 45;
     controls.update();
     controlsRef.current = controls;
-    const onControlsStart = () => onViewportChangeRef.current?.();
+    const onControlsStart = () => {
+      onViewportChangeRef.current?.();
+      renderLoopRef.current?.requestRender(450);
+    };
+    const onControlsChange = () => renderLoopRef.current?.requestRender();
+    const onControlsEnd = () => renderLoopRef.current?.requestRender(450);
     controls.addEventListener('start', onControlsStart);
+    controls.addEventListener('change', onControlsChange);
+    controls.addEventListener('end', onControlsEnd);
 
     scene.add(new THREE.HemisphereLight(0xfffdf8, 0xd4cdc0, 1.12));
     const key = new THREE.DirectionalLight(0xfff9ee, 1.75);
     key.position.set(7, 14, 9);
     key.castShadow = true;
-    key.shadow.mapSize.set(2048, 2048);
+    key.shadow.mapSize.set(profile.shadowMapSize, profile.shadowMapSize);
     key.shadow.camera.left = -10;
     key.shadow.camera.right = 10;
     key.shadow.camera.top = 10;
@@ -431,26 +449,13 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
     renderer.domElement.addEventListener('pointerdown', onDown);
     renderer.domElement.addEventListener('pointerup', onUp);
 
-    const ro = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        const w = Math.max(entry.contentRect.width, 100);
-        const h = Math.max(entry.contentRect.height, 100);
-        camera.aspect = w / h;
-        camera.updateProjectionMatrix();
-        renderer.setSize(w, h);
-      }
-    });
-    ro.observe(container);
-
-    let raf = 0;
     const tempV = new THREE.Vector3();
     const rightVec = new THREE.Vector3();
     const pOrigin = new THREE.Vector3();
     const pOneAng = new THREE.Vector3();
 
-    const animate = () => {
-      raf = requestAnimationFrame(animate);
-      if (contextLostRef.current || document.hidden) return;
+    const demandLoop = createDemandRenderLoop(() => {
+      if (contextLostRef.current || document.hidden) return false;
       controls.enabled = !drawingActiveRef.current;
       if (!drawingActiveRef.current) {
         controls.autoRotate = stateRef.current.autoRotate;
@@ -465,6 +470,7 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
       }
 
       renderer.render(scene, camera);
+      bumpRenderTelemetry();
 
       const w = container.clientWidth;
       const h = container.clientHeight;
@@ -528,17 +534,70 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
           el.style.transform = `translate3d(${x.toFixed(1)}px, ${(y - 20).toFixed(1)}px, 0) translate(-50%, -50%)`;
         }
       }
+      return false;
+    });
+    renderLoopRef.current = demandLoop;
+    demandLoop.requestRender();
+
+    const onVisibilityChange = () => {
+      if (!document.hidden) demandLoop.requestRender();
     };
-    animate();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const w = Math.max(entry.contentRect.width, 100);
+        const h = Math.max(entry.contentRect.height, 100);
+        const nextProfile = getCompactRenderProfile(w);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, nextProfile.maxDpr));
+        syncShadowMapSize(key, nextProfile.shadowMapSize);
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h);
+        demandLoop.requestRender();
+      }
+    });
+    ro.observe(container);
+
+    const disposeGroupChildren = (grp: THREE.Group, skipSharedGeos: boolean) => {
+      const disposedMats = new Set<THREE.Material>();
+      const sg = sharedGeoRef.current;
+      while (grp.children.length > 0) {
+        const obj = grp.children[0];
+        grp.remove(obj);
+        const geo = (obj as THREE.Mesh).geometry;
+        if (geo && (!skipSharedGeos || (geo !== sg?.sphere && geo !== sg?.vdw && geo !== sg?.cylinder))) {
+          geo.dispose();
+        }
+        const mat = (obj as THREE.Mesh).material;
+        if (mat) {
+          const list = Array.isArray(mat) ? mat : [mat];
+          for (const m of list) {
+            if (!disposedMats.has(m)) {
+              m.dispose();
+              disposedMats.add(m);
+            }
+          }
+        }
+      }
+    };
 
     return () => {
-      cancelAnimationFrame(raf);
+      demandLoop.dispose();
+      renderLoopRef.current = null;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       renderer.domElement.removeEventListener('pointerdown', onDown);
       renderer.domElement.removeEventListener('pointerup', onUp);
       ro.disconnect();
       detachWebglLifecycle();
       controls.removeEventListener('start', onControlsStart);
+      controls.removeEventListener('change', onControlsChange);
+      controls.removeEventListener('end', onControlsEnd);
       controls.dispose();
+      disposeGroupChildren(molGroup, true);
+      disposeGroupChildren(vdwGroup, true);
+      disposeGroupChildren(measureGroup, false);
+      key.shadow.map?.dispose();
       renderer.dispose();
       floorGeo.dispose();
       floorMat.dispose();
@@ -552,6 +611,15 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
       }
     };
   }, []);
+
+  useEffect(() => {
+    renderLoopRef.current?.setContinuous(autoRotate && !drawingActive);
+    renderLoopRef.current?.requestRender();
+  }, [autoRotate, drawingActive]);
+
+  useEffect(() => {
+    renderLoopRef.current?.requestRender();
+  }, [showLabels]);
 
   // Rebuild 3D geometry whenever `molecule` changes + auto-frame camera to bounding sphere
   useEffect(() => {
@@ -714,6 +782,7 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
       }
     }
 
+    maxRadiusRef.current = maxR;
     if (floorGrp) {
       floorGrp.position.y = Math.min(-2.2, minY - 1.15);
       floorGrp.visible = molecule.dimension === 3;
@@ -726,12 +795,29 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
       controls.maxDistance = Math.max(25, maxR * 6);
       controls.update();
     }
-  }, [molecule, resetSignal]);
+    renderLoopRef.current?.requestRender();
+  }, [molecule]);
+
+  // Decouple camera reset from full molecular mesh rebuild!
+  useEffect(() => {
+    if (resetSignal === 0) return;
+    const camera = cameraRef.current;
+    const controls = controlsRef.current;
+    if (!camera || !controls) return;
+    const maxR = maxRadiusRef.current;
+    const dist = Math.max(6.2, maxR * 2.55);
+    camera.position.set(dist * 0.25, dist * 0.22, dist);
+    controls.target.set(0, 0, 0);
+    controls.maxDistance = Math.max(25, maxR * 6);
+    controls.update();
+    renderLoopRef.current?.requestRender();
+  }, [resetSignal]);
 
   useEffect(() => {
     if (vdwGroupRef.current) {
       vdwGroupRef.current.visible = showVdw && molecule.dimension === 3;
     }
+    renderLoopRef.current?.requestRender();
   }, [showVdw, molecule.dimension]);
 
   // Render 3D measurement highlights + anchor point for floating 3D badge
@@ -770,7 +856,10 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
       grp.add(halo);
     }
 
-    if (molecule.dimension === 2) return;
+    if (molecule.dimension === 2) {
+      renderLoopRef.current?.requestRender();
+      return;
+    }
 
     if (validIndices.length === 2) {
       const p0 = positions[validIndices[0]];
@@ -830,6 +919,7 @@ export const MoleculeExplorer: React.FC<MoleculeExplorerProps> = ({
         measureAnchorRef.current = pts[12].clone();
       }
     }
+    renderLoopRef.current?.requestRender();
   }, [selectedIndices, molecule]);
 
   // Safe live measurement readout (guards bounds against stale indices!)

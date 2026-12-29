@@ -21,7 +21,7 @@ test.describe('Stereon 3D v1.0 Production E2E Suite', () => {
     await expect(page.locator('.ruler-coord-val')).toHaveText('0%');
     const ring = page.locator('.sn2-drag-ring');
     await expect(ring).toHaveCSS('opacity', '1');
-    await expect(page.locator('.stage-cue-pill')).toContainText('Kéo tác nhân về phía C');
+    await expect(page.locator('.stage-cue-pill')).toContainText('Kéo HO⁻ về phía C*');
 
     const box = await ring.boundingBox();
     expect(box).not.toBeNull();
@@ -680,6 +680,122 @@ test.describe('Stereon 3D v1.0 Production E2E Suite', () => {
     await page.locator('#chair-flip-slider').fill('1');
     await expect(page.locator('.chair-sub-tag--axial')).toHaveCount(1);
     await expect(page.locator('.chair-sub-tag--equatorial')).toHaveCount(1);
+
+    expect(errors).toEqual([]);
+  });
+
+  test('v3.2 Instrument Refinement: 3-mode nav + mechanism picker, recipe-aware drag cue, persistent CFT phase key, and 0 idle WebGL renders', async ({
+    page
+  }) => {
+    const errors = trackRuntimeErrors(page);
+
+    // 1. Default SN2: 3-mode nav + compact mechanism picker + recipe-aware drag cue
+    await page.goto('/?mode=reactions&lang=vi');
+    await expect(page.locator('.float-index .float-tab')).toHaveCount(3);
+    await expect(page.locator('.rxn-picker-btn')).toContainText('01');
+    await expect(page.locator('.stage-cue-pill')).toContainText('Kéo HO⁻ về phía C*');
+
+    // Open folded SN2 reactant disclosure and switch Nu- to CN- -> drag cue updates live
+    await page.locator('.sn2-composer-disclosure summary').click();
+    await page.getByRole('button', { name: 'CN⁻', exact: true }).click();
+    await expect(page.locator('.stage-cue-pill')).toContainText('Kéo CN⁻ về phía C*');
+
+    // Verify 0 idle WebGL renders over 2s after settling on SN2 AND positive redraw on interaction!
+    await page.waitForTimeout(1000);
+    const sn2CountBefore = await page.evaluate(
+      () => (window as unknown as { __STEREON_RENDER_COUNT__?: number }).__STEREON_RENDER_COUNT__ ?? 0
+    );
+    expect(sn2CountBefore).toBeGreaterThan(0);
+    await page.waitForTimeout(2000);
+    const sn2CountAfter = await page.evaluate(
+      () => (window as unknown as { __STEREON_RENDER_COUNT__?: number }).__STEREON_RENDER_COUNT__ ?? 0
+    );
+    expect(sn2CountAfter - sn2CountBefore).toBe(0);
+
+    // Positive redraw check: toggling VdW shell after idle MUST trigger a fresh WebGL render
+    await page.getByRole('button', { name: 'Vỏ vdW' }).click();
+    await page.waitForTimeout(150);
+    const sn2AfterToggle = await page.evaluate(
+      () => (window as unknown as { __STEREON_RENDER_COUNT__?: number }).__STEREON_RENDER_COUNT__ ?? 0
+    );
+    expect(sn2AfterToggle).toBeGreaterThan(sn2CountAfter);
+
+    // Open mechanism picker dropdown and switch lazily to E2, then back to cached SN2 without getting stuck
+    await page.locator('.rxn-picker-btn').click();
+    await expect(page.locator('.rxn-picker-menu')).toBeVisible();
+    await page.locator('.rxn-picker-item', { hasText: '02' }).click();
+    await expect(page).toHaveURL(/rxn=e2-antiperiplanar/);
+    await expect(page.locator('.float-equation')).toContainText('but-2-ene');
+
+    // Portrait mobile 390x844 (656px+ canvas): SN2 settles to 0 idle renders AND mechanism picker stays strictly inside viewport
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/?mode=reactions&lang=vi&view=present');
+    await page.waitForTimeout(1100);
+    const portBefore = await page.evaluate(
+      () => (window as unknown as { __STEREON_RENDER_COUNT__?: number }).__STEREON_RENDER_COUNT__ ?? 0
+    );
+    await page.waitForTimeout(1500);
+    const portAfter = await page.evaluate(
+      () => (window as unknown as { __STEREON_RENDER_COUNT__?: number }).__STEREON_RENDER_COUNT__ ?? 0
+    );
+    expect(portAfter - portBefore).toBe(0);
+
+    await page.locator('.rxn-picker-btn').click();
+    const menuBox = await page.locator('.rxn-picker-menu').boundingBox();
+    expect(menuBox).not.toBeNull();
+    expect(menuBox!.x).toBeGreaterThanOrEqual(0);
+    expect(menuBox!.x + menuBox!.width).toBeLessThanOrEqual(390);
+    await page.locator('.rxn-picker-item', { hasText: '03' }).click();
+    await expect(page).toHaveURL(/rxn=diels-alder-endo/);
+
+    // VSEPR orbit + reset preserves visible angle tag (regression check for camera matrix order)
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto('/?mode=vsepr&lang=vi');
+    await expect(page.locator('.angle-tag')).toHaveCSS('opacity', '1');
+    const vseprCanvas = page.locator('.viewport-canvas-wrap canvas');
+    const vcBox = await vseprCanvas.boundingBox();
+    expect(vcBox).not.toBeNull();
+    await page.mouse.move(vcBox!.x + vcBox!.width / 2, vcBox!.y + vcBox!.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(vcBox!.x + vcBox!.width / 2 + 120, vcBox!.y + vcBox!.height / 2 + 60, { steps: 8 });
+    await page.mouse.up();
+    await page.waitForTimeout(700);
+    await page.getByRole('button', { name: 'Đặt lại', exact: true }).click();
+    await page.waitForTimeout(150);
+    await expect(page.locator('.angle-tag')).toHaveCSS('opacity', '1');
+
+    // Verify 0 idle WebGL renders on Conformation Lab & CrystalFieldLab + persistent CFT phase legend at 1024x768 & 390x844
+    await page.goto('/?mode=reactions&lesson=conformation&sample=butane&lang=vi');
+    await expect(page.locator('.three-canvas-host canvas')).toHaveCount(1);
+    await page.waitForTimeout(900);
+    const confBefore = await page.evaluate(
+      () => (window as unknown as { __STEREON_RENDER_COUNT__?: number }).__STEREON_RENDER_COUNT__ ?? 0
+    );
+    await page.waitForTimeout(1800);
+    const confAfter = await page.evaluate(
+      () => (window as unknown as { __STEREON_RENDER_COUNT__?: number }).__STEREON_RENDER_COUNT__ ?? 0
+    );
+    expect(confAfter - confBefore).toBe(0);
+
+    for (const vp of [
+      { width: 1024, height: 768 },
+      { width: 390, height: 844 }
+    ]) {
+      await page.setViewportSize(vp);
+      await page.goto('/?mode=vsepr&lesson=field&lang=vi');
+      await expect(page.locator('.bond-key--phase')).toBeVisible();
+      await expect(page.locator('.bond-key--phase')).toContainText('Pha hàm sóng');
+    }
+
+    await page.waitForTimeout(900);
+    const cftBefore = await page.evaluate(
+      () => (window as unknown as { __STEREON_RENDER_COUNT__?: number }).__STEREON_RENDER_COUNT__ ?? 0
+    );
+    await page.waitForTimeout(1800);
+    const cftAfter = await page.evaluate(
+      () => (window as unknown as { __STEREON_RENDER_COUNT__?: number }).__STEREON_RENDER_COUNT__ ?? 0
+    );
+    expect(cftAfter - cftBefore).toBe(0);
 
     expect(errors).toEqual([]);
   });

@@ -1,6 +1,7 @@
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  ChevronDown,
   Eye,
   Layers,
   Link2,
@@ -13,7 +14,13 @@ import {
   Tag,
   Upload
 } from 'lucide-react';
-import { REACTIONS, getReactionById } from './chemistry';
+import {
+  DEFAULT_REACTION_ID,
+  getLoadedReaction,
+  loadReactionById,
+  REACTION_META
+} from './chemistry/reactionMeta';
+import { sn2Walden } from './chemistry/reactions/sn2Walden';
 import {
   buildSn2Mechanism,
   getSn2LocalizedCopy,
@@ -22,11 +29,8 @@ import {
   Sn2Recipe,
   Sn2SubstrateId
 } from './chemistry/reactions/sn2Composer';
-import {
-  parseMultiFrameXyzTrajectory,
-  SAMPLE_HCN_HNC_XYZ
-} from './chemistry/ircTrajectory';
-import { MAX_STRUCTURE_FILE_BYTES, ParsedMolecule } from './chemistry/parsers';
+import { MAX_STRUCTURE_FILE_BYTES } from './chemistry/limits';
+import type { ParsedMolecule } from './chemistry/parsers';
 import { dihedralDeg } from './chemistry/math';
 import { ReactionMechanism } from './chemistry/types';
 import { CameraPreset, MoleculeViewer3D, Sn2DragBinding } from './components/MoleculeViewer3D';
@@ -40,7 +44,7 @@ import { AnnotationOverlay } from './components/AnnotationOverlay';
 import { StudioErrorBoundary } from './components/StudioErrorBoundary';
 import type { CrystalId } from './components/CrystalStudio';
 import { Locale, REACTION_TRANSLATIONS, ReactionLocaleText, UI_STRINGS } from './i18n';
-import { ENGLISH_REACTION_DETAILS } from './i18n/reactionDetails';
+import type { EnglishReactionExtras } from './i18n/reactionDetails';
 import {
   ChiralityUrlState,
   ConformationUrlState,
@@ -68,13 +72,15 @@ const ChiralityLab = lazy(() => import('./components/ChiralityLab'));
 const CrystalFieldLab = lazy(() => import('./components/CrystalFieldLab'));
 const PathwayStudio = lazy(() => import('./components/PathwayStudio'));
 const ConformationLab = lazy(() => import('./components/ConformationLab'));
-const SelfCheckPanel = lazy(() => import('./components/SelfCheckPanel'));
 
-const DEFAULT_IRC_MECHANISM = parseMultiFrameXyzTrajectory(
-  SAMPLE_HCN_HNC_XYZ,
-  'HCN ⇌ HNC (Minh hoạ)',
-  { origin: 'illustrated' }
-);
+type SelfCheckComponent = typeof import('./components/SelfCheckPanel').SelfCheckPanel;
+
+const SN2_NU_LABEL: Record<Sn2NucleophileId, string> = {
+  OH: 'HO⁻',
+  CN: 'CN⁻',
+  SH: 'HS⁻',
+  I: 'I⁻'
+};
 
 export const App: React.FC = () => {
   const initial = useMemo(() => parseLessonStateFromSearch(window.location.search), []);
@@ -89,13 +95,36 @@ export const App: React.FC = () => {
   const inkNoticeTimerRef = useRef<number>(0);
 
   const [reactionId, setReactionId] = useState<string>(initial.rxnId);
+  const [loadedBaseReaction, setLoadedBaseReaction] = useState<ReactionMechanism | null>(() =>
+    initial.rxnId === 'irc' ? null : getLoadedReaction(initial.rxnId)
+  );
+  const [rxnLoadError, setRxnLoadError] = useState<string | null>(null);
+  const [rxnRetryNonce, setRxnRetryNonce] = useState<number>(0);
+  const rxnReqIdRef = useRef<number>(0);
+  const [rxnPickerOpen, setRxnPickerOpen] = useState<boolean>(false);
+  const rxnPickerRef = useRef<HTMLDivElement | null>(null);
+  const rxnPickerBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [selfCheckOpen, setSelfCheckOpen] = useState<boolean>(false);
+  const [SelfCheckMod, setSelfCheckMod] = useState<SelfCheckComponent | null>(null);
+  const [selfCheckError, setSelfCheckError] = useState<boolean>(false);
+  const [selfCheckRetryNonce, setSelfCheckRetryNonce] = useState<number>(0);
+  const [enDetailsMap, setEnDetailsMap] = useState<Record<string, EnglishReactionExtras> | null>(
+    null
+  );
+  const [enDetailsError, setEnDetailsError] = useState<boolean>(false);
+  const [enDetailsRetryNonce, setEnDetailsRetryNonce] = useState<number>(0);
+
   const [sn2Recipe, setSn2Recipe] = useState<Sn2Recipe>(initial.sn2);
-  const [ircReaction, setIrcReaction] = useState<ReactionMechanism>(DEFAULT_IRC_MECHANISM);
+  const [ircReaction, setIrcReaction] = useState<ReactionMechanism | null>(null);
+  const [ircLoading, setIrcLoading] = useState<boolean>(initial.rxnId === 'irc');
   const [ircIsLocalUpload, setIrcIsLocalUpload] = useState<boolean>(false);
   const [ircError, setIrcError] = useState<string | null>(null);
   const [isIrcDragOver, setIsIrcDragOver] = useState<boolean>(false);
   const ircInputRef = useRef<HTMLInputElement | null>(null);
   const ircReqIdRef = useRef<number>(0);
+
+  const navStateRef = useRef({ studioMode, lesson, reactionId });
+  navStateRef.current = { studioMode, lesson, reactionId };
 
   const [t, setT] = useState<number>(initial.t);
   const [playing, setPlaying] = useState<boolean>(false);
@@ -152,8 +181,141 @@ export const App: React.FC = () => {
 
   const strings = UI_STRINGS[locale];
   const isIrcMode = reactionId === 'irc';
-  const baseReaction = isIrcMode ? ircReaction : getReactionById(reactionId);
-  const isSn2Active = !isIrcMode && baseReaction.id === 'sn2-walden';
+  const isReactionLoading = isIrcMode
+    ? ircLoading && ircReaction === null
+    : loadedBaseReaction === null || loadedBaseReaction.id !== reactionId;
+  const hasActiveReactionMatch = isIrcMode
+    ? ircReaction !== null
+    : loadedBaseReaction !== null && loadedBaseReaction.id === reactionId;
+  const baseReaction: ReactionMechanism = isIrcMode
+    ? (ircReaction ?? sn2Walden)
+    : hasActiveReactionMatch
+      ? loadedBaseReaction!
+      : sn2Walden;
+  const isSn2Active = !isIrcMode && reactionId === DEFAULT_REACTION_ID;
+
+  // Lazy-load non-default reaction mechanisms on demand (SN2 stays synchronous).
+  // ALWAYS invalidate prior requests on every reactionId change so late loads can never overwrite a cached switch.
+  useEffect(() => {
+    const reqId = ++rxnReqIdRef.current;
+    setRxnLoadError(null);
+    if (reactionId === 'irc') return;
+    const cached = getLoadedReaction(reactionId);
+    if (cached) {
+      setLoadedBaseReaction(cached);
+      return;
+    }
+    void loadReactionById(reactionId)
+      .then((loaded) => {
+        if (reqId !== rxnReqIdRef.current) return;
+        setLoadedBaseReaction(loaded);
+      })
+      .catch(() => {
+        if (reqId !== rxnReqIdRef.current) return;
+        setRxnLoadError(
+          locale === 'vi'
+            ? 'Không tải được dữ liệu cơ chế 3D. Vui lòng thử lại.'
+            : 'Failed to load 3D mechanism data. Please retry.'
+        );
+      });
+  }, [reactionId, rxnRetryNonce, locale]);
+
+  // Lazy-load default IRC trajectory only when IRC mode is active and empty
+  useEffect(() => {
+    if (!isIrcMode || ircReaction !== null || ircError !== null) return;
+    const reqId = ++ircReqIdRef.current;
+    setIrcLoading(true);
+    void import('./chemistry/ircTrajectory')
+      .then(({ parseMultiFrameXyzTrajectory, SAMPLE_HCN_HNC_XYZ }) => {
+        if (
+          reqId !== ircReqIdRef.current ||
+          navStateRef.current.studioMode !== 'reactions' ||
+          navStateRef.current.lesson !== null ||
+          navStateRef.current.reactionId !== 'irc'
+        ) {
+          return;
+        }
+        setIrcReaction(
+          parseMultiFrameXyzTrajectory(SAMPLE_HCN_HNC_XYZ, 'HCN ⇌ HNC (Minh hoạ)', {
+            origin: 'illustrated'
+          })
+        );
+        setIrcLoading(false);
+      })
+      .catch(() => {
+        if (reqId !== ircReqIdRef.current) return;
+        setIrcLoading(false);
+        setIrcError(
+          locale === 'vi'
+            ? 'Không nạp được mẫu quỹ đạo .xyz. Vui lòng thử lại.'
+            : 'Failed to load sample .xyz trajectory. Please retry.'
+        );
+      });
+  }, [isIrcMode, ircReaction, ircError, locale]);
+
+  // Lazy-load English mechanism monograph details only when EN locale is selected, with retry support
+  useEffect(() => {
+    if (locale !== 'en' || enDetailsMap !== null) return;
+    let active = true;
+    setEnDetailsError(false);
+    void import('./i18n/reactionDetails')
+      .then(({ ENGLISH_REACTION_DETAILS }) => {
+        if (active) {
+          setEnDetailsMap(ENGLISH_REACTION_DETAILS);
+          setEnDetailsError(false);
+        }
+      })
+      .catch(() => {
+        if (active) setEnDetailsError(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [locale, enDetailsMap, enDetailsRetryNonce]);
+
+  // Recoverable dynamic loader for SelfCheckPanel (never caches rejected React.lazy promises & preserves state when collapsed!)
+  useEffect(() => {
+    if ((!selfCheckOpen && !presentMode) || SelfCheckMod !== null) return;
+    let active = true;
+    setSelfCheckError(false);
+    void import('./components/SelfCheckPanel')
+      .then((mod) => {
+        if (active) {
+          setSelfCheckMod(() => mod.SelfCheckPanel);
+          setSelfCheckError(false);
+        }
+      })
+      .catch(() => {
+        if (active) setSelfCheckError(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selfCheckOpen, presentMode, SelfCheckMod, selfCheckRetryNonce]);
+
+  // Close mechanism picker popover on outside pointer down or Escape (with focus restoration)
+  useEffect(() => {
+    if (!rxnPickerOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (rxnPickerRef.current && !rxnPickerRef.current.contains(e.target as Node)) {
+        setRxnPickerOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setRxnPickerOpen(false);
+        rxnPickerBtnRef.current?.focus();
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [rxnPickerOpen]);
 
   const clearStaleInk = (notify = true) => {
     if (!hasInkRef.current) return;
@@ -186,27 +348,27 @@ export const App: React.FC = () => {
   }, []);
 
   const reaction = useMemo(() => {
-    if (isIrcMode) return ircReaction;
-    if (baseReaction.id === 'sn2-walden') return buildSn2Mechanism(sn2Recipe);
+    if (isIrcMode) return ircReaction ?? sn2Walden;
+    if (baseReaction.id === DEFAULT_REACTION_ID) return buildSn2Mechanism(sn2Recipe);
     return baseReaction;
   }, [isIrcMode, ircReaction, baseReaction, sn2Recipe]);
 
   const baseLocalized = REACTION_TRANSLATIONS[baseReaction.id]?.[locale];
-  const englishExtras = locale === 'en' ? ENGLISH_REACTION_DETAILS[baseReaction.id] : undefined;
+  const englishExtras = locale === 'en' ? enDetailsMap?.[baseReaction.id] : undefined;
   const localized: ReactionLocaleText = isIrcMode
     ? {
-        shortTitle: ircReaction.shortTitle,
+        shortTitle: (ircReaction ?? sn2Walden).shortTitle,
         title:
           locale === 'vi'
-            ? ircReaction.vietnameseTitle
-            : `${ircReaction.shortTitle} (.xyz Trajectory)`,
+            ? (ircReaction ?? sn2Walden).vietnameseTitle
+            : `${(ircReaction ?? sn2Walden).shortTitle} (.xyz Trajectory)`,
         category: locale === 'vi' ? 'Quỹ đạo .xyz' : '.xyz Trajectory',
-        summary: ircReaction.summary,
-        keyInsight: ircReaction.keyInsight,
+        summary: (ircReaction ?? sn2Walden).summary,
+        keyInsight: (ircReaction ?? sn2Walden).keyInsight,
         stageNames: [
-          ircReaction.stages[0]?.shortName ?? 'Frame 1',
-          ircReaction.stages[1]?.shortName ?? (locale === 'vi' ? 'Đỉnh ΔE' : 'Peak ΔE'),
-          ircReaction.stages[2]?.shortName ?? (locale === 'vi' ? 'Cuối' : 'End')
+          (ircReaction ?? sn2Walden).stages[0]?.shortName ?? 'Frame 1',
+          (ircReaction ?? sn2Walden).stages[1]?.shortName ?? (locale === 'vi' ? 'Đỉnh ΔE' : 'Peak ΔE'),
+          (ircReaction ?? sn2Walden).stages[2]?.shortName ?? (locale === 'vi' ? 'Cuối' : 'End')
         ]
       }
     : isSn2Active
@@ -214,6 +376,16 @@ export const App: React.FC = () => {
       : englishExtras
         ? { ...baseLocalized, ...englishExtras }
         : baseLocalized;
+
+  const activeRxnMeta = REACTION_META.find((m) => m.id === reactionId) ?? REACTION_META[0];
+  const activeRxnShortTitle = isIrcMode
+    ? 'IRC'
+    : REACTION_TRANSLATIONS[activeRxnMeta.id]?.[locale]?.shortTitle ?? activeRxnMeta.code;
+  const sn2NuFormula = SN2_NU_LABEL[sn2Recipe.nucleophile];
+  const sn2DragCue =
+    locale === 'vi'
+      ? `Kéo ${sn2NuFormula} về phía C*`
+      : `Drag ${sn2NuFormula} toward C*`;
 
   const isUnrevealedBlockedSn2 =
     isSn2Active && Boolean(reaction.energy.blocked) && !tBuOutcomeRevealed;
@@ -262,7 +434,7 @@ export const App: React.FC = () => {
         lesson,
         lang: locale,
         present: presentMode,
-        rxnId: isIrcMode ? 'irc' : baseReaction.id,
+        rxnId: isIrcMode ? 'irc' : reactionId,
         sn2: sn2Recipe,
         t,
         cam: cameraPreset,
@@ -289,7 +461,7 @@ export const App: React.FC = () => {
       locale,
       presentMode,
       isIrcMode,
-      baseReaction.id,
+      reactionId,
       sn2Recipe,
       t,
       cameraPreset,
@@ -365,7 +537,10 @@ export const App: React.FC = () => {
       if (e.key.toLowerCase() === 'f') {
         setPresentMode((p) => !p);
       } else if (e.key === 'Escape') {
-        if (drawMode) {
+        if (rxnPickerOpen) {
+          setRxnPickerOpen(false);
+          rxnPickerBtnRef.current?.focus();
+        } else if (drawMode) {
           setDrawMode(false);
         } else if (selectedAtomId) {
           setSelectedAtomId(null);
@@ -376,7 +551,10 @@ export const App: React.FC = () => {
         e.code === 'Space' &&
         studioMode === 'reactions' &&
         lesson === null &&
+        !rxnPickerOpen &&
         !(el instanceof HTMLButtonElement) &&
+        el?.tagName !== 'SUMMARY' &&
+        !el?.closest('summary') &&
         el?.getAttribute('role') !== 'slider'
       ) {
         e.preventDefault();
@@ -393,7 +571,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [drawMode, selectedAtomId, presentMode, studioMode, lesson]);
+  }, [drawMode, selectedAtomId, presentMode, studioMode, lesson, rxnPickerOpen]);
 
   useEffect(() => {
     if (isSn2Active && reaction.energy.blocked && t >= 0.32 && !tBuOutcomeRevealed) {
@@ -459,6 +637,11 @@ export const App: React.FC = () => {
   const handleSelectReaction = (id: string) => {
     cancelAnimationFrame(tweenRafRef.current);
     clearStaleInk(true);
+    rxnReqIdRef.current++;
+    ircReqIdRef.current++;
+    setIrcLoading(false);
+    setRxnLoadError(null);
+    setRxnPickerOpen(false);
     setPlaying(false);
     setSelectedAtomId(null);
     setUndoT(null);
@@ -468,6 +651,10 @@ export const App: React.FC = () => {
     setCameraPreset('default');
     setShowVdw(id === 'sn2-walden' && sn2Recipe.substrate === 'tbutyl');
     setIrcError(null);
+    if (id !== 'irc') {
+      const cached = getLoadedReaction(id);
+      if (cached) setLoadedBaseReaction(cached);
+    }
     setReactionId(id);
     setT(id === 'sn2-walden' ? 0 : 0.18);
   };
@@ -493,13 +680,18 @@ export const App: React.FC = () => {
   };
 
   const loadIrcTrajectoryText = useCallback(
-    (text: string, title: string, isLocal = true) => {
+    async (text: string, title: string, isLocal = true) => {
+      const reqId = ++ircReqIdRef.current;
       setIrcError(null);
+      setIrcLoading(true);
       try {
+        const { parseMultiFrameXyzTrajectory } = await import('./chemistry/ircTrajectory');
+        if (reqId !== ircReqIdRef.current) return;
         const parsed = parseMultiFrameXyzTrajectory(text, title, {
           origin: isLocal ? 'imported' : 'illustrated'
         });
         setIrcReaction(parsed);
+        setIrcLoading(false);
         setIrcIsLocalUpload(isLocal);
         setStudioMode('reactions');
         setLesson(null);
@@ -509,6 +701,8 @@ export const App: React.FC = () => {
         setCameraPreset('default');
         setT(0.15);
       } catch (err) {
+        if (reqId !== ircReqIdRef.current) return;
+        setIrcLoading(false);
         setIrcError(
           err instanceof Error
             ? err.message
@@ -520,6 +714,43 @@ export const App: React.FC = () => {
     },
     [locale]
   );
+
+  const loadSampleIrc = useCallback(async () => {
+    const reqId = ++ircReqIdRef.current;
+    setIrcError(null);
+    setIrcLoading(true);
+    try {
+      const { parseMultiFrameXyzTrajectory, SAMPLE_HCN_HNC_XYZ } = await import(
+        './chemistry/ircTrajectory'
+      );
+      if (
+        reqId !== ircReqIdRef.current ||
+        navStateRef.current.studioMode !== 'reactions' ||
+        navStateRef.current.lesson !== null ||
+        navStateRef.current.reactionId !== 'irc'
+      ) {
+        return;
+      }
+      setIrcReaction(
+        parseMultiFrameXyzTrajectory(SAMPLE_HCN_HNC_XYZ, 'HCN ⇌ HNC (Minh hoạ)', {
+          origin: 'illustrated'
+        })
+      );
+      setIrcLoading(false);
+      setIrcIsLocalUpload(false);
+      setT(0.15);
+    } catch (err) {
+      if (reqId !== ircReqIdRef.current) return;
+      setIrcLoading(false);
+      setIrcError(
+        err instanceof Error
+          ? err.message
+          : locale === 'vi'
+            ? 'Không đọc được mẫu quỹ đạo .xyz.'
+            : 'Failed to load sample .xyz trajectory.'
+      );
+    }
+  }, [locale]);
 
   const loadIrcFile = async (file: File) => {
     if (!file.name.toLowerCase().endsWith('.xyz')) {
@@ -540,13 +771,15 @@ export const App: React.FC = () => {
     }
     const reqId = ++ircReqIdRef.current;
     setIrcError(null);
+    setIrcLoading(true);
     try {
       const text = await file.text();
       if (reqId !== ircReqIdRef.current) return;
       const title = file.name.replace(/\.xyz$/i, '');
-      loadIrcTrajectoryText(text, title, true);
+      await loadIrcTrajectoryText(text, title, true);
     } catch (err) {
       if (reqId !== ircReqIdRef.current) return;
+      setIrcLoading(false);
       setIrcError(
         err instanceof Error
           ? err.message
@@ -641,6 +874,10 @@ export const App: React.FC = () => {
 
   const navigateToStudio = (nextMode: StudioMode, nextLesson: LessonId = null) => {
     cancelAnimationFrame(tweenRafRef.current);
+    rxnReqIdRef.current++;
+    ircReqIdRef.current++;
+    setIrcLoading(false);
+    setRxnPickerOpen(false);
     setPlaying(false);
     setSelectedAtomId(null);
     clearStaleInk(false);
@@ -825,60 +1062,172 @@ export const App: React.FC = () => {
                   selectedAtomId={selectedAtomId}
                   onSelectAtom={setSelectedAtomId}
                   onViewportChange={() => clearStaleInk(true)}
-                  sn2Drag={sn2DragBinding}
+                  sn2Drag={hasActiveReactionMatch ? sn2DragBinding : undefined}
                   resetSignal={resetSignal}
                 />
 
-                <div className="stage-float-tl">
-                  <nav className="float-index" aria-label="Reactions">
-                    {REACTIONS.map((item) => {
-                      const active = !isIrcMode && item.id === baseReaction.id;
-                      const itemText = REACTION_TRANSLATIONS[item.id][locale];
-                      return (
+                {(isReactionLoading || rxnLoadError || (isIrcMode && ircReaction === null && ircError)) && (
+                  <div className="webgl-recovery-banner" role="status" aria-live="polite">
+                    {rxnLoadError ? (
+                      <>
+                        <p className="body-copy-sm">{rxnLoadError}</p>
                         <button
-                          key={item.id}
                           type="button"
-                          className={`float-tab ${active ? 'is-active' : ''}`}
-                          aria-current={active ? 'page' : undefined}
-                          onClick={() => handleSelectReaction(item.id)}
+                          className="btn-vermilion"
+                          onClick={() => setRxnRetryNonce((n) => n + 1)}
                         >
-                          <span className="index-num">{item.index}</span>
-                          <span>{itemText.shortTitle}</span>
+                          {strings.tryAgainLabel}
                         </button>
-                      );
-                    })}
-                    <button
-                      type="button"
-                      className={`float-tab ${isIrcMode ? 'is-active' : ''}`}
-                      aria-current={isIrcMode ? 'page' : undefined}
-                      onClick={() => handleSelectReaction('irc')}
-                    >
-                      <span className="index-num">XYZ</span>
-                      <span>IRC</span>
-                    </button>
-                    <span className="float-divider" aria-hidden="true" />
-                    <button
-                      type="button"
-                      className="float-tab float-tab--pathway"
-                      onClick={() => {
-                        setConformationState({ sample: 'butane', phi: 60, challenge: 'none' });
-                        setConformationNavNonce((n) => n + 1);
-                        navigateToStudio('reactions', 'conformation');
-                      }}
-                    >
-                      <span className="index-num">NEWMAN</span>
-                      <span>{locale === 'vi' ? 'Cấu dạng 3D' : 'Conformations'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="float-tab float-tab--pathway"
-                      onClick={() => navigateToStudio('reactions', 'pathway')}
-                    >
-                      <span className="index-num">3D</span>
-                      <span>{locale === 'vi' ? 'Sơ đồ tổng hợp' : 'Pathway'}</span>
-                    </button>
-                  </nav>
-                  <div className="float-equation">{displayEquation}</div>
+                      </>
+                    ) : isIrcMode && ircReaction === null && ircError ? (
+                      <>
+                        <p className="body-copy-sm">{ircError}</p>
+                        <button
+                          type="button"
+                          className="btn-vermilion"
+                          onClick={() => void loadSampleIrc()}
+                        >
+                          {locale === 'vi' ? 'Nạp mẫu HCN ⇌ HNC' : 'Load HCN ⇌ HNC Sample'}
+                        </button>
+                      </>
+                    ) : (
+                      <p className="body-copy-sm">
+                        {locale === 'vi' ? 'Đang nạp cơ chế 3D...' : 'Loading 3D mechanism...'}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                <div className="stage-float-tl">
+                  <div className="stage-nav-row">
+                    <nav className="float-index" aria-label="Reactions">
+                      <button
+                        type="button"
+                        className="float-tab is-active"
+                        aria-current="page"
+                      >
+                        <span>{locale === 'vi' ? 'Cơ chế 3D' : '3D Mechanisms'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="float-tab float-tab--pathway"
+                        onClick={() => {
+                          setConformationState({ sample: 'butane', phi: 60, challenge: 'none' });
+                          setConformationNavNonce((n) => n + 1);
+                          navigateToStudio('reactions', 'conformation');
+                        }}
+                      >
+                        <span>{locale === 'vi' ? 'Cấu dạng 3D' : 'Conformations'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="float-tab float-tab--pathway"
+                        onClick={() => navigateToStudio('reactions', 'pathway')}
+                      >
+                        <span>{locale === 'vi' ? 'Sơ đồ tổng hợp' : 'Pathway'}</span>
+                      </button>
+                    </nav>
+
+                    <div className="rxn-picker-wrap" ref={rxnPickerRef}>
+                      <button
+                        ref={rxnPickerBtnRef}
+                        type="button"
+                        className={`rxn-picker-btn ${rxnPickerOpen ? 'is-open' : ''}`}
+                        aria-haspopup="menu"
+                        aria-expanded={rxnPickerOpen}
+                        aria-label={locale === 'vi' ? 'Chọn cơ chế phản ứng' : 'Choose reaction mechanism'}
+                        onClick={() => setRxnPickerOpen((o) => !o)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'ArrowDown' && !rxnPickerOpen) {
+                            e.preventDefault();
+                            setRxnPickerOpen(true);
+                          }
+                        }}
+                      >
+                        <span className="index-num">{isIrcMode ? 'XYZ' : activeRxnMeta.index}</span>
+                        <span>{activeRxnShortTitle}</span>
+                        <ChevronDown
+                          size={14}
+                          className={`rxn-picker-chevron ${rxnPickerOpen ? 'is-open' : ''}`}
+                          aria-hidden="true"
+                        />
+                      </button>
+
+                      {rxnPickerOpen && (
+                        <div
+                          className="rxn-picker-menu"
+                          role="menu"
+                          aria-label={locale === 'vi' ? 'Danh sách cơ chế' : 'Mechanism list'}
+                          onKeyDown={(e) => {
+                            const items = Array.from(
+                              e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')
+                            );
+                            if (items.length === 0) return;
+                            const idx = items.indexOf(document.activeElement as HTMLButtonElement);
+                            if (e.key === 'ArrowDown') {
+                              e.preventDefault();
+                              items[(idx + 1 + items.length) % items.length]?.focus();
+                            } else if (e.key === 'ArrowUp') {
+                              e.preventDefault();
+                              items[(idx - 1 + items.length) % items.length]?.focus();
+                            } else if (e.key === 'Home') {
+                              e.preventDefault();
+                              items[0]?.focus();
+                            } else if (e.key === 'End') {
+                              e.preventDefault();
+                              items[items.length - 1]?.focus();
+                            }
+                          }}
+                        >
+                          {REACTION_META.map((item) => {
+                            const active = !isIrcMode && item.id === reactionId;
+                            const itemText = REACTION_TRANSLATIONS[item.id][locale];
+                            return (
+                              <button
+                                key={item.id}
+                                type="button"
+                                role="menuitemradio"
+                                aria-checked={active}
+                                className={`rxn-picker-item ${active ? 'is-active' : ''}`}
+                                onClick={() => {
+                                  handleSelectReaction(item.id);
+                                  rxnPickerBtnRef.current?.focus();
+                                }}
+                              >
+                                <span className="index-num">{item.index}</span>
+                                <span className="rxn-picker-item-title">{itemText.shortTitle}</span>
+                                {active && <Check size={13} aria-hidden="true" />}
+                              </button>
+                            );
+                          })}
+                          <div className="rxn-picker-sep" role="separator" />
+                          <button
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={isIrcMode}
+                            className={`rxn-picker-item ${isIrcMode ? 'is-active' : ''}`}
+                            onClick={() => {
+                              handleSelectReaction('irc');
+                              rxnPickerBtnRef.current?.focus();
+                            }}
+                          >
+                            <span className="index-num">XYZ</span>
+                            <span className="rxn-picker-item-title">
+                              {locale === 'vi' ? 'IRC (Quỹ đạo .xyz)' : 'IRC (.xyz Trajectory)'}
+                            </span>
+                            {isIrcMode && <Check size={13} aria-hidden="true" />}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <div className="float-equation">
+                    {hasActiveReactionMatch
+                      ? displayEquation
+                      : locale === 'vi'
+                        ? 'Đang nạp...'
+                        : 'Loading...'}
+                  </div>
                   {presenterDihedral && (
                     <div className="stage-cue-row" role="status" aria-live="off">
                       <span className="stage-cue-pill mono-figure">{presenterDihedral}</span>
@@ -931,7 +1280,7 @@ export const App: React.FC = () => {
                           </button>
                         </>
                       ) : !hasDraggedSn2 || isUnrevealedBlockedSn2 ? (
-                        <span className="stage-cue-pill">{strings.dragNucleophileCue}</span>
+                        <span className="stage-cue-pill">{sn2DragCue}</span>
                       ) : null}
                     </div>
                   )}
@@ -1007,7 +1356,7 @@ export const App: React.FC = () => {
 
                 {annotationLayer}
 
-                {selectedAtomId ? (
+                {selectedAtomId && hasActiveReactionMatch ? (
                   <AtomInspectorChip
                     reaction={reaction}
                     atomId={selectedAtomId}
@@ -1015,15 +1364,13 @@ export const App: React.FC = () => {
                     t={t}
                     onClose={() => setSelectedAtomId(null)}
                   />
-                ) : presentMode && !isIrcMode ? (
-                  <Suspense fallback={null}>
-                    <SelfCheckPanel
-                      topic="reactions"
-                      reactionId={baseReaction.id}
-                      locale={locale}
-                      variant="presenter"
-                    />
-                  </Suspense>
+                ) : presentMode && !isIrcMode && hasActiveReactionMatch && SelfCheckMod ? (
+                  <SelfCheckMod
+                    topic="reactions"
+                    reactionId={reactionId}
+                    locale={locale}
+                    variant="presenter"
+                  />
                 ) : (
                   <div className="canvas-whisper">{strings.canvasWhisper}</div>
                 )}
@@ -1102,82 +1449,29 @@ export const App: React.FC = () => {
                   <h1 className="monograph-title">{localized.title}</h1>
                 </div>
 
-                {!isIrcMode && baseReaction.id === 'sn2-walden' && (
+                {!isIrcMode && isSn2Active && (
                   <section className="monograph-section">
-                    <div className="section-head-row">
-                      <h2 className="section-heading">
-                        {locale === 'vi' ? 'Tự phối phản ứng SN2 (48 tổ hợp)' : 'Custom SN2 Composer (48 pairs)'}
-                      </h2>
-                    </div>
-
-                    <div className="composer-grid">
-                      <div className="composer-row">
-                        <span className="composer-label">{locale === 'vi' ? 'Cơ chất' : 'R'}</span>
-                        <div className="composer-chips" role="group">
-                          {(
-                            [
-                              ['methyl', 'CH₃'],
-                              ['ethyl', 'Et'],
-                              ['secbutyl', '2-Bu'],
-                              ['tbutyl', 't-Bu']
-                            ] as Array<[Sn2SubstrateId, string]>
-                          ).map(([id, lbl]) => (
-                            <button
-                              key={id}
-                              type="button"
-                              className={`mini-chip ${sn2Recipe.substrate === id ? 'is-active' : ''}`}
-                              aria-pressed={sn2Recipe.substrate === id}
-                              onClick={() => handleUpdateSn2({ substrate: id })}
-                            >
-                              {lbl}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="composer-row">
-                        <span className="composer-label">{locale === 'vi' ? 'Nhóm xuất' : 'LG'}</span>
-                        <div className="composer-chips" role="group">
-                          {(['Cl', 'Br', 'I'] as Sn2LeavingId[]).map((lg) => (
-                            <button
-                              key={lg}
-                              type="button"
-                              className={`mini-chip ${sn2Recipe.leaving === lg ? 'is-active' : ''}`}
-                              aria-pressed={sn2Recipe.leaving === lg}
-                              aria-label={`${locale === 'vi' ? 'Nhóm xuất' : 'Leaving group'} ${lg}`}
-                              onClick={() => handleUpdateSn2({ leaving: lg })}
-                            >
-                              <span className="lg-bond-chip">
-                                <span className="chip-bond-line" aria-hidden="true" />
-                                {lg}
-                              </span>
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="composer-row">
-                        <span className="composer-label">{locale === 'vi' ? 'Tác nhân' : 'Nu⁻'}</span>
-                        <div className="composer-chips" role="group">
-                          {(
-                            [
-                              ['OH', 'HO⁻'],
-                              ['CN', 'CN⁻'],
-                              ['SH', 'HS⁻'],
-                              ['I', 'I⁻']
-                            ] as Array<[Sn2NucleophileId, string]>
-                          ).map(([id, lbl]) => (
-                            <button
-                              key={id}
-                              type="button"
-                              className={`mini-chip ${sn2Recipe.nucleophile === id ? 'is-active' : ''}`}
-                              aria-pressed={sn2Recipe.nucleophile === id}
-                              onClick={() => handleUpdateSn2({ nucleophile: id })}
-                            >
-                              {lbl}
-                            </button>
-                          ))}
-                        </div>
+                    <div className="composer-row">
+                      <span className="composer-label">{locale === 'vi' ? 'Cơ chất' : 'Substrate'}</span>
+                      <div className="composer-chips" role="group">
+                        {(
+                          [
+                            ['methyl', 'CH₃'],
+                            ['ethyl', 'Et'],
+                            ['secbutyl', '2-Bu'],
+                            ['tbutyl', 't-Bu']
+                          ] as Array<[Sn2SubstrateId, string]>
+                        ).map(([id, lbl]) => (
+                          <button
+                            key={id}
+                            type="button"
+                            className={`mini-chip ${sn2Recipe.substrate === id ? 'is-active' : ''}`}
+                            aria-pressed={sn2Recipe.substrate === id}
+                            onClick={() => handleUpdateSn2({ substrate: id })}
+                          >
+                            {lbl}
+                          </button>
+                        ))}
                       </div>
                     </div>
                   </section>
@@ -1214,12 +1508,7 @@ export const App: React.FC = () => {
                       <button
                         type="button"
                         className="segment-btn"
-                        onClick={() => {
-                          setIrcReaction(DEFAULT_IRC_MECHANISM);
-                          setIrcIsLocalUpload(false);
-                          setIrcError(null);
-                          setT(0.15);
-                        }}
+                        onClick={() => void loadSampleIrc()}
                       >
                         {locale === 'vi' ? 'Mẫu HCN ⇌ HNC' : 'Sample HCN ⇌ HNC'}
                       </button>
@@ -1237,16 +1526,9 @@ export const App: React.FC = () => {
                     blocked={reaction.energy.blocked}
                     heading={strings.mechanism2dHeading}
                     sn2Labels={
-                      baseReaction.id === 'sn2-walden'
+                      isSn2Active
                         ? {
-                            nu:
-                              sn2Recipe.nucleophile === 'OH'
-                                ? 'HO⁻'
-                                : sn2Recipe.nucleophile === 'CN'
-                                  ? 'CN⁻'
-                                  : sn2Recipe.nucleophile === 'SH'
-                                    ? 'HS⁻'
-                                    : 'I⁻',
+                            nu: SN2_NU_LABEL[sn2Recipe.nucleophile],
                             nuLeftBond:
                               sn2Recipe.nucleophile === 'OH'
                                 ? 'HO'
@@ -1272,23 +1554,143 @@ export const App: React.FC = () => {
                   onChangeT={handleScrub}
                 />
 
-                <GeometryPanel
-                  reaction={reaction}
-                  localized={localized}
-                  locale={locale}
-                  strings={strings}
-                  t={t}
-                  showOrbitals={!isIrcMode && showOrbitals}
-                />
+                {!isIrcMode && isSn2Active && (
+                  <section className="monograph-section">
+                    <details className="details-disclosure sn2-composer-disclosure">
+                      <summary className="details-summary">
+                        <span>
+                          {locale === 'vi'
+                            ? `Đổi chất phản ứng (LG: ${sn2Recipe.leaving}, Nu⁻: ${sn2NuFormula})`
+                            : `Change reactants (LG: ${sn2Recipe.leaving}, Nu⁻: ${sn2NuFormula})`}
+                        </span>
+                        <ChevronDown size={14} className="details-chevron" aria-hidden="true" />
+                      </summary>
+                      <div className="details-content">
+                        <div className="composer-grid">
+                          <div className="composer-row">
+                            <span className="composer-label">
+                              {locale === 'vi' ? 'Nhóm xuất' : 'LG'}
+                            </span>
+                            <div className="composer-chips" role="group">
+                              {(['Cl', 'Br', 'I'] as Sn2LeavingId[]).map((lg) => (
+                                <button
+                                  key={lg}
+                                  type="button"
+                                  className={`mini-chip ${sn2Recipe.leaving === lg ? 'is-active' : ''}`}
+                                  aria-pressed={sn2Recipe.leaving === lg}
+                                  aria-label={`${locale === 'vi' ? 'Nhóm xuất' : 'Leaving group'} ${lg}`}
+                                  onClick={() => handleUpdateSn2({ leaving: lg })}
+                                >
+                                  <span className="lg-bond-chip">
+                                    <span className="chip-bond-line" aria-hidden="true" />
+                                    {lg}
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
 
-                {!isIrcMode && (
-                  <Suspense fallback={null}>
-                    <SelfCheckPanel
-                      topic="reactions"
-                      reactionId={baseReaction.id}
-                      locale={locale}
-                    />
-                  </Suspense>
+                          <div className="composer-row">
+                            <span className="composer-label">
+                              {locale === 'vi' ? 'Tác nhân' : 'Nu⁻'}
+                            </span>
+                            <div className="composer-chips" role="group">
+                              {(
+                                [
+                                  ['OH', 'HO⁻'],
+                                  ['CN', 'CN⁻'],
+                                  ['SH', 'HS⁻'],
+                                  ['I', 'I⁻']
+                                ] as Array<[Sn2NucleophileId, string]>
+                              ).map(([id, lbl]) => (
+                                <button
+                                  key={id}
+                                  type="button"
+                                  className={`mini-chip ${sn2Recipe.nucleophile === id ? 'is-active' : ''}`}
+                                  aria-pressed={sn2Recipe.nucleophile === id}
+                                  onClick={() => handleUpdateSn2({ nucleophile: id })}
+                                >
+                                  {lbl}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </details>
+                  </section>
+                )}
+
+                {locale === 'en' && !isIrcMode && !isSn2Active && enDetailsError && (
+                  <div className="warning-inline">
+                    <span>English monograph details failed to load. </span>
+                    <button
+                      type="button"
+                      className="text-trigger"
+                      onClick={() => setEnDetailsRetryNonce((n) => n + 1)}
+                    >
+                      Retry
+                    </button>
+                  </div>
+                )}
+
+                {hasActiveReactionMatch && (
+                  <GeometryPanel
+                    reaction={reaction}
+                    localized={localized}
+                    locale={locale}
+                    strings={strings}
+                    t={t}
+                    showOrbitals={!isIrcMode && showOrbitals}
+                  />
+                )}
+
+                {!isIrcMode && hasActiveReactionMatch && (
+                  <section className="monograph-section">
+                    <details
+                      className="details-disclosure self-check-disclosure"
+                      open={selfCheckOpen}
+                      onToggle={(e) => setSelfCheckOpen(e.currentTarget.open)}
+                    >
+                      <summary className="details-summary">
+                        <span>{locale === 'vi' ? 'Tự kiểm tra 3D' : '3D Self-Check'}</span>
+                        <ChevronDown size={14} className="details-chevron" aria-hidden="true" />
+                      </summary>
+                      {SelfCheckMod ? (
+                        <div hidden={!selfCheckOpen}>
+                          <SelfCheckMod
+                            topic="reactions"
+                            reactionId={reactionId}
+                            locale={locale}
+                            bare
+                          />
+                        </div>
+                      ) : selfCheckOpen ? (
+                        <div className="details-content">
+                          {selfCheckError ? (
+                            <div className="warning-inline">
+                              <span>
+                                {locale === 'vi'
+                                  ? 'Không tải được câu hỏi kiểm tra. '
+                                  : 'Failed to load self-check questions. '}
+                              </span>
+                              <button
+                                type="button"
+                                className="text-trigger"
+                                onClick={() => setSelfCheckRetryNonce((n) => n + 1)}
+                              >
+                                {strings.tryAgainLabel}
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="muted-note">
+                              {locale === 'vi' ? 'Đang mở câu hỏi...' : 'Loading questions...'}
+                            </span>
+                          )}
+                        </div>
+                      ) : null}
+                    </details>
+                  </section>
                 )}
               </aside>
             )}

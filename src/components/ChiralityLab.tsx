@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { Compass, FlipHorizontal2, Layers, RefreshCw, RotateCcw, Sparkles } from 'lucide-react';
@@ -24,6 +24,12 @@ import {
 import { getElementStyle, ParsedMolecule } from '../chemistry/parsers';
 import { SelfCheckPanel } from './SelfCheckPanel';
 import { attachWebglContextLifecycle } from './webglLifecycle';
+import {
+  bumpRenderTelemetry,
+  createDemandRenderLoop,
+  DemandRenderLoop,
+  getCompactRenderProfile
+} from './webglRenderLoop';
 
 interface ChiralityLabProps {
   locale: Locale;
@@ -336,6 +342,7 @@ export const ChiralityLab: React.FC<ChiralityLabProps> = ({
     cyl: THREE.CylinderGeometry;
   } | null>(null);
   const tweenRafRef = useRef<number>(0);
+  const renderLoopRef = useRef<DemandRenderLoop | null>(null);
   const contextLostRef = useRef<boolean>(false);
   const drawingActiveRef = useRef<boolean>(drawingActive);
   drawingActiveRef.current = drawingActive;
@@ -403,8 +410,8 @@ export const ChiralityLab: React.FC<ChiralityLabProps> = ({
     }
   };
 
-  // Initialize Three.js WebGL scene once
-  useEffect(() => {
+  // Initialize Three.js WebGL scene once (useLayoutEffect ensures clean OrbitControls disposal before DOM detach)
+  useLayoutEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
@@ -414,13 +421,14 @@ export const ChiralityLab: React.FC<ChiralityLabProps> = ({
 
     const width = Math.max(container.clientWidth, 320);
     const height = Math.max(container.clientHeight, 320);
+    const profile = getCompactRenderProfile(width, 1024);
 
     const camera = new THREE.PerspectiveCamera(36, width / height, 0.1, 100);
     camera.position.set(0.4, 3.1, 10.6);
     cameraRef.current = camera;
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, profile.maxDpr));
     renderer.setSize(width, height);
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -436,6 +444,7 @@ export const ChiralityLab: React.FC<ChiralityLabProps> = ({
       onRestored: () => {
         contextLostRef.current = false;
         setContextLost(false);
+        renderLoopRef.current?.requestRender();
       }
     });
 
@@ -446,14 +455,21 @@ export const ChiralityLab: React.FC<ChiralityLabProps> = ({
     controls.maxDistance = 36;
     controls.update();
     controlsRef.current = controls;
-    const onControlStart = () => onViewportChangeRef.current?.();
+    const onControlStart = () => {
+      onViewportChangeRef.current?.();
+      renderLoopRef.current?.requestRender(450);
+    };
+    const onControlChange = () => renderLoopRef.current?.requestRender();
+    const onControlEnd = () => renderLoopRef.current?.requestRender(450);
     controls.addEventListener('start', onControlStart);
+    controls.addEventListener('change', onControlChange);
+    controls.addEventListener('end', onControlEnd);
 
     scene.add(new THREE.HemisphereLight(0xfffdf8, 0xd4cdc0, 1.15));
     const key = new THREE.DirectionalLight(0xfff9ee, 1.7);
     key.position.set(5, 11, 7);
     key.castShadow = true;
-    key.shadow.mapSize.set(1024, 1024);
+    key.shadow.mapSize.set(profile.shadowMapSize, profile.shadowMapSize);
     scene.add(key);
 
     const fill = new THREE.DirectionalLight(0xdbeafe, 0.72);
@@ -516,10 +532,8 @@ export const ChiralityLab: React.FC<ChiralityLabProps> = ({
     const curQ = new THREE.Quaternion();
     const projVec = new THREE.Vector3();
 
-    let rafId = 0;
-    const renderLoop = () => {
-      rafId = requestAnimationFrame(renderLoop);
-      if (document.hidden || contextLostRef.current) return;
+    const demandLoop = createDemandRenderLoop(() => {
+      if (document.hidden || contextLostRef.current) return false;
 
       controls.enabled = !drawingActiveRef.current;
       controls.update();
@@ -555,6 +569,7 @@ export const ChiralityLab: React.FC<ChiralityLabProps> = ({
       }
 
       renderer.render(scene, camera);
+      bumpRenderTelemetry();
 
       // Update projected CIP priority badges when in Guided CIP mode
       const overlayEl = cipOverlayRef.current;
@@ -580,26 +595,40 @@ export const ChiralityLab: React.FC<ChiralityLabProps> = ({
           });
         }
       }
+      return false;
+    });
+    renderLoopRef.current = demandLoop;
+    demandLoop.requestRender();
+
+    const onVisibilityChange = () => {
+      if (!document.hidden) demandLoop.requestRender();
     };
-    renderLoop();
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     const onResize = () => {
       const w = Math.max(container.clientWidth, 320);
       const h = Math.max(container.clientHeight, 320);
+      const nextProfile = getCompactRenderProfile(w, 1024);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, nextProfile.maxDpr));
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
       fitCameraRef.current();
+      demandLoop.requestRender();
     };
     const ro = new ResizeObserver(onResize);
     ro.observe(container);
 
     return () => {
-      cancelAnimationFrame(rafId);
+      demandLoop.dispose();
+      renderLoopRef.current = null;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       cancelAnimationFrame(tweenRafRef.current);
       ro.disconnect();
       detachLifecycle();
       controls.removeEventListener('start', onControlStart);
+      controls.removeEventListener('change', onControlChange);
+      controls.removeEventListener('end', onControlEnd);
       controls.dispose();
       key.shadow.map?.dispose();
       if (symmetryMarkerRef.current) {
@@ -715,12 +744,18 @@ export const ChiralityLab: React.FC<ChiralityLabProps> = ({
         }
       }
     }
+    renderLoopRef.current?.requestRender();
   }, [fixture, pose]);
 
   // Camera presets: responsive aspect-aware framing for Mirror view, Guided CIP view, or Reset
   useEffect(() => {
     fitCameraRef.current();
+    renderLoopRef.current?.requestRender();
   }, [effectiveCipMode, activeCipCenter, fixture, mirrorHalfSep, resetSignal]);
+
+  useEffect(() => {
+    renderLoopRef.current?.requestRender();
+  }, [superpose, drawingActive]);
 
   const animateSuperposeTo = (target: number) => {
     cancelAnimationFrame(tweenRafRef.current);

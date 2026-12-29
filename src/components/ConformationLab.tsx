@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import {
@@ -41,6 +41,13 @@ import { clamp, distance3 } from '../chemistry/math';
 import { e2Antiperiplanar } from '../chemistry/reactions/e2Antiperiplanar';
 import { getElementStyle } from '../chemistry/parsers';
 import { attachWebglContextLifecycle } from './webglLifecycle';
+import {
+  bumpRenderTelemetry,
+  createDemandRenderLoop,
+  DemandRenderLoop,
+  getCompactRenderProfile,
+  syncShadowMapSize
+} from './webglRenderLoop';
 import {
   finishTorsionDrag,
   moveTorsionDrag,
@@ -722,6 +729,7 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
   const molGroupRef = useRef<THREE.Group | null>(null);
   const orbGroupRef = useRef<THREE.Group | null>(null);
   const poolRef = useRef<SharedScenePool | null>(null);
+  const renderLoopRef = useRef<DemandRenderLoop | null>(null);
   const onViewportChangeRef = useRef(onViewportChange);
   onViewportChangeRef.current = onViewportChange;
   const drawingActiveRef = useRef(drawingActive);
@@ -762,7 +770,7 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
   const fitCameraRef = useRef<() => void>(() => {});
 
   // Initialize Three.js WebGL stage + shared pooled geometries/materials ONCE
-  useEffect(() => {
+  useLayoutEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
@@ -770,13 +778,14 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
     scene.fog = new THREE.Fog(0xf1eee7, 12, 34);
     const width = Math.max(container.clientWidth, 320);
     const height = Math.max(container.clientHeight, 320);
+    const profile = getCompactRenderProfile(width);
 
     const camera = new THREE.PerspectiveCamera(38, width / height, 0.1, 100);
     camera.position.set(7.6, 0.12, 0.08);
     cameraRef.current = camera;
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, profile.maxDpr));
     renderer.setSize(width, height);
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -792,6 +801,7 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
       onRestored: () => {
         contextLostRef.current = false;
         setContextLost(false);
+        renderLoopRef.current?.requestRender();
       }
     });
 
@@ -803,14 +813,21 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
     controls.target.set(0, 0, 0);
     controls.update();
     controlsRef.current = controls;
-    const onControlsStart = () => onViewportChangeRef.current?.();
+    const onControlsStart = () => {
+      onViewportChangeRef.current?.();
+      renderLoopRef.current?.requestRender(450);
+    };
+    const onControlsChange = () => renderLoopRef.current?.requestRender();
+    const onControlsEnd = () => renderLoopRef.current?.requestRender(450);
     controls.addEventListener('start', onControlsStart);
+    controls.addEventListener('change', onControlsChange);
+    controls.addEventListener('end', onControlsEnd);
 
     scene.add(new THREE.HemisphereLight(0xfffdf8, 0xd4cdc0, 1.15));
     const key = new THREE.DirectionalLight(0xfff9ee, 1.75);
     key.position.set(6, 10, 6);
     key.castShadow = true;
-    key.shadow.mapSize.set(2048, 2048);
+    key.shadow.mapSize.set(profile.shadowMapSize, profile.shadowMapSize);
     key.shadow.radius = 3;
     scene.add(key);
 
@@ -933,17 +950,6 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
     };
     fitCameraRef.current = fitCamera;
 
-    const onResize = () => {
-      const w = Math.max(container.clientWidth, 320);
-      const h = Math.max(container.clientHeight, 320);
-      camera.aspect = w / h;
-      camera.updateProjectionMatrix();
-      renderer.setSize(w, h);
-      fitCamera();
-    };
-    const ro = new ResizeObserver(onResize);
-    ro.observe(container);
-
     const tmpCenter = new THREE.Vector3();
     const tmpKnob = new THREE.Vector3();
     const tmpNext = new THREE.Vector3();
@@ -951,99 +957,119 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
     const tmpCamDir = new THREE.Vector3();
     const c2ToC3 = new THREE.Vector3(-1, 0, 0);
 
-    let raf = 0;
-    let lastRingSync = 0;
-    const animate = (now: number) => {
-      raf = requestAnimationFrame(animate);
+    const demandLoop = createDemandRenderLoop(() => {
+      if (document.hidden || contextLostRef.current) return false;
       controls.enabled = !drawingActiveRef.current;
       controls.update();
-      if (!contextLostRef.current) {
-        renderer.render(scene, camera);
-      }
+      renderer.render(scene, camera);
+      bumpRenderTelemetry();
 
-      if (now - lastRingSync > 24) {
-        lastRingSync = now;
-        const w = container.clientWidth;
-        const h = container.clientHeight;
-        if (w > 40 && h > 40) {
-          tmpCenter.set(0, 0, 0).project(camera);
-          const cx = (tmpCenter.x * 0.5 + 0.5) * w;
-          const cy = (-tmpCenter.y * 0.5 + 0.5) * h;
+      const w = container.clientWidth;
+      const h = container.clientHeight;
+      if (w > 40 && h > 40) {
+        tmpCenter.set(0, 0, 0).project(camera);
+        const cx = (tmpCenter.x * 0.5 + 0.5) * w;
+        const cy = (-tmpCenter.y * 0.5 + 0.5) * h;
 
-          tmpCamDir.subVectors(controls.target, camera.position).normalize();
-          const axisDot = tmpCamDir.dot(c2ToC3);
-          const sideOnBlocked = Math.abs(axisDot) < 0.35;
-          const sign: 1 | -1 = axisDot >= 0 ? 1 : -1;
+        tmpCamDir.subVectors(controls.target, camera.position).normalize();
+        const axisDot = tmpCamDir.dot(c2ToC3);
+        const sideOnBlocked = Math.abs(axisDot) < 0.35;
+        const sign: 1 | -1 = axisDot >= 0 ? 1 : -1;
 
-          const activeAtoms = modelRef.current.atoms;
-          const refAtom = activeAtoms.find((a) =>
-            sampleRef.current === 'cyclohexane'
-              ? a.id === 'c1'
-              : sampleRef.current === 'butane'
-                ? a.id === 'me3'
-                : a.id === 'h_beta'
-          );
-          let knobX = cx;
-          let knobY = cy - 78;
-          let tangentX = 0;
-          let tangentY = 1;
-          const radius = Math.max(58, Math.min(86, Math.min(w, h) * 0.16));
-          if (refAtom) {
-            tmpKnob.set(refAtom.pos[0], refAtom.pos[1], refAtom.pos[2]).project(camera);
-            const sx = (tmpKnob.x * 0.5 + 0.5) * w;
-            const sy = (-tmpKnob.y * 0.5 + 0.5) * h;
-            if (sampleRef.current === 'cyclohexane') {
-              knobX = sx;
-              knobY = sy;
-              // Compute true projected screen-space direction from Chair 1 C1 -> Chair 2 C1 so drag always matches visible motion!
-              const r0 = evaluateCyclohexaneRing(0)[0];
-              const r1 = evaluateCyclohexaneRing(1)[0];
-              tmpPrev.set(r0[0], r0[1], r0[2]).project(camera);
-              tmpNext.set(r1[0], r1[1], r1[2]).project(camera);
-              const tx = ((tmpNext.x - tmpPrev.x) * 0.5) * w;
-              const ty = (-(tmpNext.y - tmpPrev.y) * 0.5) * h;
-              const tLen = Math.hypot(tx, ty);
-              if (tLen > 4) {
-                tangentX = tx / tLen;
-                tangentY = ty / tLen;
-              }
-            } else {
-              const dx = sx - cx;
-              const dy = sy - cy;
-              const d = Math.hypot(dx, dy);
-              if (d > 4) {
-                knobX = cx + (dx / d) * radius;
-                knobY = cy + (dy / d) * radius;
-              }
+        const activeAtoms = modelRef.current.atoms;
+        const refAtom = activeAtoms.find((a) =>
+          sampleRef.current === 'cyclohexane'
+            ? a.id === 'c1'
+            : sampleRef.current === 'butane'
+              ? a.id === 'me3'
+              : a.id === 'h_beta'
+        );
+        let knobX = cx;
+        let knobY = cy - 78;
+        let tangentX = 0;
+        let tangentY = 1;
+        const radius = Math.max(58, Math.min(86, Math.min(w, h) * 0.16));
+        if (refAtom) {
+          tmpKnob.set(refAtom.pos[0], refAtom.pos[1], refAtom.pos[2]).project(camera);
+          const sx = (tmpKnob.x * 0.5 + 0.5) * w;
+          const sy = (-tmpKnob.y * 0.5 + 0.5) * h;
+          if (sampleRef.current === 'cyclohexane') {
+            knobX = sx;
+            knobY = sy;
+            // Compute true projected screen-space direction from Chair 1 C1 -> Chair 2 C1 so drag always matches visible motion!
+            const r0 = evaluateCyclohexaneRing(0)[0];
+            const r1 = evaluateCyclohexaneRing(1)[0];
+            tmpPrev.set(r0[0], r0[1], r0[2]).project(camera);
+            tmpNext.set(r1[0], r1[1], r1[2]).project(camera);
+            const tx = ((tmpNext.x - tmpPrev.x) * 0.5) * w;
+            const ty = (-(tmpNext.y - tmpPrev.y) * 0.5) * h;
+            const tLen = Math.hypot(tx, ty);
+            if (tLen > 4) {
+              tangentX = tx / tLen;
+              tangentY = ty / tLen;
+            }
+          } else {
+            const dx = sx - cx;
+            const dy = sy - cy;
+            const d = Math.hypot(dx, dy);
+            if (d > 4) {
+              knobX = cx + (dx / d) * radius;
+              knobY = cy + (dy / d) * radius;
             }
           }
-
-          setRingLayout((prev) => {
-            if (
-              Math.abs(prev.cx - cx) < 0.7 &&
-              Math.abs(prev.cy - cy) < 0.7 &&
-              Math.abs(prev.knobX - knobX) < 0.7 &&
-              Math.abs(prev.knobY - knobY) < 0.7 &&
-              Math.abs(prev.tangentX - tangentX) < 0.03 &&
-              Math.abs(prev.tangentY - tangentY) < 0.03 &&
-              prev.sign === sign &&
-              prev.sideOnBlocked === sideOnBlocked &&
-              prev.visible
-            ) {
-              return prev;
-            }
-            return { cx, cy, radius, knobX, knobY, tangentX, tangentY, visible: true, sideOnBlocked, sign };
-          });
         }
+
+        setRingLayout((prev) => {
+          if (
+            Math.abs(prev.cx - cx) < 0.7 &&
+            Math.abs(prev.cy - cy) < 0.7 &&
+            Math.abs(prev.knobX - knobX) < 0.7 &&
+            Math.abs(prev.knobY - knobY) < 0.7 &&
+            Math.abs(prev.tangentX - tangentX) < 0.03 &&
+            Math.abs(prev.tangentY - tangentY) < 0.03 &&
+            prev.sign === sign &&
+            prev.sideOnBlocked === sideOnBlocked &&
+            prev.visible
+          ) {
+            return prev;
+          }
+          return { cx, cy, radius, knobX, knobY, tangentX, tangentY, visible: true, sideOnBlocked, sign };
+        });
       }
+      return false;
+    });
+    renderLoopRef.current = demandLoop;
+    demandLoop.requestRender();
+
+    const onVisibilityChange = () => {
+      if (!document.hidden) demandLoop.requestRender();
     };
-    raf = requestAnimationFrame(animate);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    const onResize = () => {
+      const w = Math.max(container.clientWidth, 320);
+      const h = Math.max(container.clientHeight, 320);
+      const nextProfile = getCompactRenderProfile(w);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, nextProfile.maxDpr));
+      syncShadowMapSize(key, nextProfile.shadowMapSize);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+      fitCamera();
+      demandLoop.requestRender();
+    };
+    const ro = new ResizeObserver(onResize);
+    ro.observe(container);
 
     return () => {
-      cancelAnimationFrame(raf);
+      demandLoop.dispose();
+      renderLoopRef.current = null;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       ro.disconnect();
       detachLifecycle();
       controls.removeEventListener('start', onControlsStart);
+      controls.removeEventListener('change', onControlsChange);
+      controls.removeEventListener('end', onControlsEnd);
       controls.dispose();
 
       // Explicitly dispose ALL owned geometries, materials, and shadow map BEFORE renderer.dispose()
@@ -1082,7 +1108,12 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
   // Frame camera via exact frustum fitter on mode/sample/unlock/reset changes
   useEffect(() => {
     fitCameraRef.current();
+    renderLoopRef.current?.requestRender();
   }, [viewMode, sample, e2Unlocked, resetSignal]);
+
+  useEffect(() => {
+    renderLoopRef.current?.requestRender();
+  }, [drawingActive]);
 
   // True in-place mesh pool update (zero per-frame geometry/material allocation!)
   useEffect(() => {
@@ -1249,6 +1280,7 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
     distAttr.needsUpdate = true;
     pool.clashGeo.setDrawRange(0, clashVerts);
     pool.clashLines.visible = clashVerts > 0;
+    renderLoopRef.current?.requestRender();
   }, [model, showVdw, sample]);
 
   // Pooled E2 HOMO/LUMO orbitals shown ONLY after E2 is unlocked (zero premature spoiler!)
@@ -1258,7 +1290,10 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
     if (!grp || !pool) return;
 
     pool.orbMeshes.forEach((m) => (m.visible = false));
-    if (sample !== 'e2' || !e2Unlocked) return;
+    if (sample !== 'e2' || !e2Unlocked) {
+      renderLoopRef.current?.requestRender();
+      return;
+    }
 
     let idx = 0;
     for (const orb of e2Antiperiplanar.orbitals) {
@@ -1281,6 +1316,7 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
         idx++;
       }
     }
+    renderLoopRef.current?.requestRender();
   }, [sample, e2Unlocked, e2T]);
 
   // Circular pointer torsion drag handler
@@ -1570,11 +1606,9 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
                 <span>{locale === 'vi' ? 'Cơ chế 3D' : '3D Mechanisms'}</span>
               </button>
               <button type="button" className="float-tab is-active" aria-current="page">
-                <span className="index-num">NEWMAN</span>
                 <span>{locale === 'vi' ? 'Cấu dạng 3D' : 'Conformations'}</span>
               </button>
               <button type="button" className="float-tab" onClick={onSwitchToPathway}>
-                <span className="index-num">3D</span>
                 <span>{locale === 'vi' ? 'Sơ đồ tổng hợp' : 'Pathway'}</span>
               </button>
             </nav>

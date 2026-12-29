@@ -1,10 +1,17 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { ReactionMechanism, Vec3 } from '../chemistry/types';
 import { getElementStyle } from '../chemistry/elements';
 import { angleDeg, distance3 } from '../chemistry/math';
 import { attachWebglContextLifecycle } from './webglLifecycle';
+import {
+  bumpRenderTelemetry,
+  createDemandRenderLoop,
+  DemandRenderLoop,
+  getCompactRenderProfile,
+  syncShadowMapSize
+} from './webglRenderLoop';
 import type { Locale } from '../i18n';
 import {
   buildDragAxis,
@@ -166,7 +173,7 @@ function computeProjectedCameraPose(
   return {
     pos: [fittedPos.x, fittedPos.y, fittedPos.z],
     target: [fittedTarget.x, fittedTarget.y, fittedTarget.z],
-    maxDist: Math.max(22, maxSpan * 6.5),
+    maxDist: Math.max(22, maxSpan * 6.5, desiredDist * 1.45),
     minY
   };
 }
@@ -396,6 +403,7 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
 
   const dragStateRef = useRef<ReactionDragState>({ phase: 'idle' });
   const dragCancelRef = useRef<(() => void) | null>(null);
+  const renderLoopRef = useRef<DemandRenderLoop | null>(null);
   const lastEndOnRef = useRef<boolean>(false);
   const contextLostRef = useRef<boolean>(false);
   const [contextLost, setContextLost] = useState<boolean>(false);
@@ -457,7 +465,8 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
   } | null>(null);
 
   // Initialize Three.js daylight studio renderer, SVG dimension line engine, and raycasting
-  useEffect(() => {
+  // useLayoutEffect guarantees OrbitControls.dispose() executes BEFORE React detaches domElement from document.
+  useLayoutEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
@@ -467,6 +476,7 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
 
     const width = Math.max(container.clientWidth, 320);
     const height = Math.max(container.clientHeight, 320);
+    const profile = getCompactRenderProfile(width);
 
     const camera = new THREE.PerspectiveCamera(38, width / height, 0.1, 140);
     const initialPose = computeProjectedCameraPose(stateRef.current.reaction, 'default', width / height);
@@ -478,7 +488,7 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
       alpha: true,
       powerPreference: 'high-performance'
     });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, profile.maxDpr));
     renderer.setSize(width, height);
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -495,6 +505,7 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
       onRestored: () => {
         contextLostRef.current = false;
         setContextLost(false);
+        renderLoopRef.current?.requestRender();
       }
     });
 
@@ -514,8 +525,8 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
     const keyLight = new THREE.DirectionalLight(0xfff9ee, 1.82);
     keyLight.position.set(5.5, 12.0, 6.8);
     keyLight.castShadow = true;
-    keyLight.shadow.mapSize.width = 2048;
-    keyLight.shadow.mapSize.height = 2048;
+    keyLight.shadow.mapSize.width = profile.shadowMapSize;
+    keyLight.shadow.mapSize.height = profile.shadowMapSize;
     keyLight.shadow.camera.near = 2;
     keyLight.shadow.camera.far = 30;
     const d = 6.5;
@@ -693,6 +704,7 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
           stateRef.current.sn2Drag?.onFinish(outcome);
         }
       }
+      renderLoopRef.current?.requestRender();
     };
 
     dragCancelRef.current = () => endActiveDrag(true);
@@ -701,8 +713,13 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
       if (dragStateRef.current.phase === 'idle') {
         stateRef.current.onViewportChange?.();
       }
+      renderLoopRef.current?.requestRender(450);
     };
+    const onControlsChange = () => renderLoopRef.current?.requestRender();
+    const onControlsEnd = () => renderLoopRef.current?.requestRender(450);
     controls.addEventListener('start', onControlsStart);
+    controls.addEventListener('change', onControlsChange);
+    controls.addEventListener('end', onControlsEnd);
 
     const onCapturePointerDown = (e: PointerEvent) => {
       if (stateRef.current.drawingActive) return;
@@ -759,6 +776,7 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
       };
       renderer.domElement.style.cursor = 'grabbing';
       stateRef.current.sn2Drag?.onStart(startT);
+      renderLoopRef.current?.requestRender();
     };
 
     const onCapturePointerMove = (e: PointerEvent) => {
@@ -896,6 +914,9 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
       for (const entry of entries) {
         const w = Math.max(entry.contentRect.width, 100);
         const h = Math.max(entry.contentRect.height, 100);
+        const nextProfile = getCompactRenderProfile(w);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, nextProfile.maxDpr));
+        syncShadowMapSize(keyLight, nextProfile.shadowMapSize);
         camera.aspect = w / h;
         camera.updateProjectionMatrix();
         renderer.setSize(w, h);
@@ -903,6 +924,7 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
         if (Math.abs(w - lastW) > 24 || Math.abs(h - lastH) > 24) {
           lastW = w;
           lastH = h;
+          camGoalRef.current = null;
           endActiveDrag(true);
           stateRef.current.onViewportChange?.();
           const pose = computeProjectedCameraPose(
@@ -915,6 +937,7 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
           controls.maxDistance = pose.maxDist;
           controls.update();
         }
+        renderLoopRef.current?.requestRender();
       }
     });
     resizeObserver.observe(container);
@@ -954,22 +977,24 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
       }
     };
 
-    let rafId = 0;
     const tempV = new THREE.Vector3();
     const tempV2 = new THREE.Vector3();
     const rightVec = new THREE.Vector3();
     const pOrigin = new THREE.Vector3();
     const pOneAng = new THREE.Vector3();
 
-    const animate = () => {
-      rafId = requestAnimationFrame(animate);
-      if (contextLostRef.current || document.hidden) return;
+    const demandLoop = createDemandRenderLoop(() => {
+      if (contextLostRef.current || document.hidden) return false;
 
       const isDraggingReaction = dragStateRef.current.phase !== 'idle';
       const isDrawing = stateRef.current.drawingActive;
       controls.enabled = !isDraggingReaction && !isDrawing;
 
+      let cameraMoving = false;
       const goal = camGoalRef.current;
+      const prevCamX = camera.position.x;
+      const prevCamY = camera.position.y;
+      const prevCamZ = camera.position.z;
       if (goal && !isDraggingReaction && !isDrawing) {
         const prefersReduced =
           typeof window !== 'undefined' &&
@@ -981,14 +1006,7 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
         } else {
           camera.position.lerp(goal.pos, 0.11);
           controls.target.lerp(goal.target, 0.11);
-          if (
-            camera.position.distanceTo(goal.pos) < 0.03 &&
-            controls.target.distanceTo(goal.target) < 0.03
-          ) {
-            camera.position.copy(goal.pos);
-            controls.target.copy(goal.target);
-            camGoalRef.current = null;
-          }
+          cameraMoving = true;
         }
       }
 
@@ -996,6 +1014,26 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
         controls.autoRotate = stateRef.current.autoRotate;
         controls.autoRotateSpeed = 0.85;
         controls.update();
+      }
+
+      // Check tween completion AFTER controls.update() clamping so a clamped goal can NEVER loop forever!
+      if (cameraMoving && camGoalRef.current) {
+        const moved = Math.hypot(
+          camera.position.x - prevCamX,
+          camera.position.y - prevCamY,
+          camera.position.z - prevCamZ
+        );
+        const distToGoal = camera.position.distanceTo(camGoalRef.current.pos);
+        const targetDist = controls.target.distanceTo(camGoalRef.current.target);
+        if ((distToGoal < 0.03 && targetDist < 0.03) || moved < 1e-4) {
+          if (distToGoal < 0.03 && targetDist < 0.03) {
+            camera.position.copy(camGoalRef.current.pos);
+            controls.target.copy(camGoalRef.current.target);
+            controls.update();
+          }
+          camGoalRef.current = null;
+          cameraMoving = false;
+        }
       }
 
       // Gentle depth-cue fog tuned to preserve foreground contrast on classroom projectors
@@ -1024,10 +1062,11 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
       }
 
       renderer.render(scene, camera);
+      bumpRenderTelemetry();
 
       const w = container.clientWidth;
       const h = container.clientHeight;
-      if (w <= 0 || h <= 0) return;
+      if (w <= 0 || h <= 0) return cameraMoving;
 
       // 0. Quiet vermilion ring affordance around draggable SN2 nucleophile + live end-on check
       const ringEl = dragRingRef.current;
@@ -1384,14 +1423,25 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
           el.style.transform = `translate3d(${placedX.toFixed(1)}px, ${placedY.toFixed(1)}px, 0) translate(-50%, -50%)`;
         }
       }
+      return cameraMoving;
+    });
+    renderLoopRef.current = demandLoop;
+    demandLoop.requestRender();
+
+    const onVisibilityChange = () => {
+      if (!document.hidden) demandLoop.requestRender();
     };
-    animate();
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     return () => {
-      cancelAnimationFrame(rafId);
+      demandLoop.dispose();
+      renderLoopRef.current = null;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       detachWebglLifecycle();
       endActiveDrag(true);
       controls.removeEventListener('start', onControlsStart);
+      controls.removeEventListener('change', onControlsChange);
+      controls.removeEventListener('end', onControlsEnd);
       renderer.domElement.removeEventListener('pointerdown', onCapturePointerDown, { capture: true });
       renderer.domElement.removeEventListener('pointermove', onCapturePointerMove, { capture: true });
       renderer.domElement.removeEventListener('pointerup', onCapturePointerUp, { capture: true });
@@ -1409,6 +1459,7 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
       disposeGroup(spatialGroupRef.current);
       disposeGroup(floorGridRef.current);
       controls.dispose();
+      keyLight.shadow.map?.dispose();
       renderer.dispose();
       shadowFloorGeo.dispose();
       shadowFloorMat.dispose();
@@ -1805,12 +1856,15 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
       controls.maxDistance = pose.maxDist;
       controls.update();
     }
+    renderLoopRef.current?.requestRender();
   }, [reaction, angleSpecs]);
 
   // Cancel any active reaction drag when reaction changes or drawing mode activates
   useEffect(() => {
     dragCancelRef.current?.();
-  }, [reaction.id, drawingActive]);
+    renderLoopRef.current?.setContinuous(autoRotate && !drawingActive);
+    renderLoopRef.current?.requestRender();
+  }, [reaction.id, drawingActive, autoRotate]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -1823,7 +1877,12 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
     if (controlsRef.current) {
       controlsRef.current.maxDistance = pose.maxDist;
     }
+    renderLoopRef.current?.requestRender();
   }, [resetSignal, cameraPreset, reaction]);
+
+  useEffect(() => {
+    renderLoopRef.current?.requestRender();
+  }, [showLabels, selectedAtomId]);
 
   // Update positions, bonds (single/double/triple/partial), vdW shells, orbitals, guides, and 3D arcs
   useEffect(() => {
@@ -2099,6 +2158,7 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
       }
       attr.needsUpdate = true;
     }
+    renderLoopRef.current?.requestRender();
   }, [reaction, t, showOrbitals, showGuides, showRulers, showVdw, angleReadings]);
 
   const visibleLabels = reaction.atoms.filter((a) => a.label || a.charge);

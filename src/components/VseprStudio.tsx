@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { ArrowUpRight, Compass, Layers, Minus, Orbit, Plus, RefreshCw, RotateCcw } from 'lucide-react';
@@ -11,6 +11,13 @@ import {
   MULTI_CENTER_MODELS
 } from '../chemistry/hybridOrbitals';
 import { attachWebglContextLifecycle } from './webglLifecycle';
+import {
+  bumpRenderTelemetry,
+  createDemandRenderLoop,
+  DemandRenderLoop,
+  getCompactRenderProfile,
+  syncShadowMapSize
+} from './webglRenderLoop';
 
 interface RealPreset {
   name: string;
@@ -171,6 +178,7 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
   drawingActiveRef.current = drawingActive;
   const onViewportChangeRef = useRef(onViewportChange);
   onViewportChangeRef.current = onViewportChange;
+  const renderLoopRef = useRef<DemandRenderLoop | null>(null);
   const contextLostRef = useRef<boolean>(false);
   const [contextLost, setContextLost] = useState<boolean>(false);
 
@@ -197,7 +205,7 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
     isMultiCenter: multiCenter !== 'single'
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
@@ -205,13 +213,14 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
     scene.fog = new THREE.Fog(0xf1eee7, 8, 22);
     const width = Math.max(container.clientWidth, 320);
     const height = Math.max(container.clientHeight, 320);
+    const profile = getCompactRenderProfile(width);
 
     const camera = new THREE.PerspectiveCamera(38, width / height, 0.1, 100);
     camera.position.set(2.8, 2.2, 6.2);
     cameraRef.current = camera;
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, profile.maxDpr));
     renderer.setSize(width, height);
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -226,6 +235,7 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
       onRestored: () => {
         contextLostRef.current = false;
         setContextLost(false);
+        renderLoopRef.current?.requestRender();
       }
     });
 
@@ -236,14 +246,21 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
     controls.maxDistance = 13;
     controls.update();
     controlsRef.current = controls;
-    const onControlsStart = () => onViewportChangeRef.current?.();
+    const onControlsStart = () => {
+      onViewportChangeRef.current?.();
+      renderLoopRef.current?.requestRender(450);
+    };
+    const onControlsChange = () => renderLoopRef.current?.requestRender();
+    const onControlsEnd = () => renderLoopRef.current?.requestRender(450);
     controls.addEventListener('start', onControlsStart);
+    controls.addEventListener('change', onControlsChange);
+    controls.addEventListener('end', onControlsEnd);
 
     scene.add(new THREE.HemisphereLight(0xfffdf8, 0xd4cdc0, 1.12));
     const key = new THREE.DirectionalLight(0xfff9ee, 1.75);
     key.position.set(5, 10, 6);
     key.castShadow = true;
-    key.shadow.mapSize.set(2048, 2048);
+    key.shadow.mapSize.set(profile.shadowMapSize, profile.shadowMapSize);
     key.shadow.radius = 3.2;
     scene.add(key);
 
@@ -367,34 +384,24 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
     scene.add(hybridGroup);
     hybridGroupRef.current = hybridGroup;
 
-    const ro = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        const w = Math.max(entry.contentRect.width, 100);
-        const h = Math.max(entry.contentRect.height, 100);
-        camera.aspect = w / h;
-        camera.updateProjectionMatrix();
-        renderer.setSize(w, h);
-      }
-    });
-    ro.observe(container);
-
     const up = new THREE.Vector3(0, 1, 0);
     const perp = new THREE.Vector3();
     const tmpA = new THREE.Vector3();
     const tmpB = new THREE.Vector3();
     const midProj = new THREE.Vector3();
     const bondLen = 1.65;
+    let lastArcKey = '';
 
-    let raf = 0;
-    const animate = () => {
-      raf = requestAnimationFrame(animate);
-      if (contextLostRef.current || document.hidden) return;
+    const demandLoop = createDemandRenderLoop(() => {
+      if (contextLostRef.current || document.hidden) return false;
       const tgt = targetRef.current;
       const prefersReduced =
         typeof window !== 'undefined' &&
         window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       const relaxAlpha = prefersReduced ? 1 : 0.16;
       centerMesh.visible = !tgt.isMultiCenter;
+
+      let stillRelaxing = false;
 
       for (let i = 0; i < bondSlots.length; i++) {
         const slot = bondSlots[i];
@@ -409,8 +416,15 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
         if (!slot.active) {
           slot.curDir.copy(want);
           slot.active = true;
-        } else {
+        } else if (slot.curDir.distanceTo(want) > 1e-3 && relaxAlpha < 1) {
           slerpDirection(slot.curDir, want, relaxAlpha);
+          if (slot.curDir.distanceTo(want) > 1e-3) {
+            stillRelaxing = true;
+          } else {
+            slot.curDir.copy(want);
+          }
+        } else {
+          slot.curDir.copy(want);
         }
 
         const isDouble = (tgt.bondOrders[i] ?? 1) === 2;
@@ -461,8 +475,15 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
         if (!slot.active) {
           slot.curDir.copy(want);
           slot.active = true;
-        } else {
+        } else if (slot.curDir.distanceTo(want) > 1e-3 && relaxAlpha < 1) {
           slerpDirection(slot.curDir, want, relaxAlpha);
+          if (slot.curDir.distanceTo(want) > 1e-3) {
+            stillRelaxing = true;
+          } else {
+            slot.curDir.copy(want);
+          }
+        } else {
+          slot.curDir.copy(want);
         }
         if (!vis) continue;
 
@@ -478,52 +499,6 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
         slot.dot2.position.copy(slot.curDir).multiplyScalar(1.18).addScaledVector(perp, -0.21);
       }
 
-      // Live 3D Bond Angle Arc between adjacent bond 0 and bond 1, with live derived degree readout!
-      const showArc = !tgt.isMultiCenter && tgt.showAngles && tgt.bondDirs.length >= 2;
-      arcLine.visible = showArc;
-      const angleEl = angleTagRef.current;
-      if (showArc) {
-        tmpA.copy(bondSlots[0].curDir);
-        tmpB.copy(bondSlots[1].curDir);
-        const arcR = 0.94;
-        const posAttr = arcGeo.getAttribute('position') as THREE.BufferAttribute;
-        const dot = Math.max(-1, Math.min(1, tmpA.dot(tmpB)));
-        const liveDeg = (Math.acos(dot) * 180) / Math.PI;
-        const refUp = Math.abs(tmpA.y) < 0.85 ? up : new THREE.Vector3(0, 0, 1);
-
-        for (let s = 0; s <= arcSegments; s++) {
-          const frac = s / arcSegments;
-          if (dot < -0.995) {
-            const ang = frac * Math.PI;
-            perp.crossVectors(tmpA, refUp).normalize();
-            midProj
-              .copy(tmpA)
-              .multiplyScalar(Math.cos(ang))
-              .addScaledVector(perp, Math.sin(ang))
-              .multiplyScalar(arcR);
-          } else {
-            midProj.copy(tmpA).lerp(tmpB, frac).normalize().multiplyScalar(arcR);
-          }
-          posAttr.setXYZ(s, midProj.x, midProj.y, midProj.z);
-        }
-        posAttr.needsUpdate = true;
-
-        if (angleEl) {
-          angleEl.textContent = `${liveDeg.toFixed(1)}°`;
-          const midIdx = Math.floor(arcSegments / 2);
-          midProj
-            .set(posAttr.getX(midIdx), posAttr.getY(midIdx), posAttr.getZ(midIdx))
-            .multiplyScalar(1.24)
-            .project(camera);
-          const x = (midProj.x * 0.5 + 0.5) * container.clientWidth;
-          const y = (-midProj.y * 0.5 + 0.5) * container.clientHeight;
-          angleEl.style.opacity = midProj.z <= 1 ? '1' : '0';
-          angleEl.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, -50%)`;
-        }
-      } else if (angleEl) {
-        angleEl.style.opacity = '0';
-      }
-
       const showDip = Boolean(!tgt.isMultiCenter && tgt.showDipole && tgt.polar && tgt.dipoleDir);
       dipoleArrow.visible = showDip;
       if (showDip && tgt.dipoleDir) {
@@ -537,6 +512,7 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
         controls.autoRotateSpeed = 0.85;
         controls.update();
       }
+      camera.updateMatrixWorld();
 
       const camDist = camera.position.distanceTo(controls.target);
       if (scene.fog instanceof THREE.Fog) {
@@ -544,16 +520,97 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
         scene.fog.far = Math.max(15, camDist * 2.5);
       }
 
+      // Live 3D Bond Angle Arc between adjacent bond 0 and bond 1 (skip buffer rewrite once converged!)
+      const showArc = !tgt.isMultiCenter && tgt.showAngles && tgt.bondDirs.length >= 2;
+      arcLine.visible = showArc;
+      let liveDeg = 0;
+      const posAttr = arcGeo.getAttribute('position') as THREE.BufferAttribute;
+      if (showArc) {
+        tmpA.copy(bondSlots[0].curDir);
+        tmpB.copy(bondSlots[1].curDir);
+        const arcR = 0.94;
+        const dot = Math.max(-1, Math.min(1, tmpA.dot(tmpB)));
+        liveDeg = (Math.acos(dot) * 180) / Math.PI;
+        const arcKey = `${tmpA.x.toFixed(4)},${tmpA.y.toFixed(4)},${tmpA.z.toFixed(4)}|${tmpB.x.toFixed(4)},${tmpB.y.toFixed(4)},${tmpB.z.toFixed(4)}`;
+
+        if (arcKey !== lastArcKey) {
+          lastArcKey = arcKey;
+          const refUp = Math.abs(tmpA.y) < 0.85 ? up : new THREE.Vector3(0, 0, 1);
+          for (let s = 0; s <= arcSegments; s++) {
+            const frac = s / arcSegments;
+            if (dot < -0.995) {
+              const ang = frac * Math.PI;
+              perp.crossVectors(tmpA, refUp).normalize();
+              midProj
+                .copy(tmpA)
+                .multiplyScalar(Math.cos(ang))
+                .addScaledVector(perp, Math.sin(ang))
+                .multiplyScalar(arcR);
+            } else {
+              midProj.copy(tmpA).lerp(tmpB, frac).normalize().multiplyScalar(arcR);
+            }
+            posAttr.setXYZ(s, midProj.x, midProj.y, midProj.z);
+          }
+          posAttr.needsUpdate = true;
+        }
+      }
+
       renderer.render(scene, camera);
+      bumpRenderTelemetry();
+
+      // Project DOM angle tag AFTER controls.update() and camera.updateMatrixWorld() so reset never projects stale matrices!
+      const angleEl = angleTagRef.current;
+      if (showArc && angleEl) {
+        angleEl.textContent = `${liveDeg.toFixed(1)}°`;
+        const midIdx = Math.floor(arcSegments / 2);
+        midProj
+          .set(posAttr.getX(midIdx), posAttr.getY(midIdx), posAttr.getZ(midIdx))
+          .multiplyScalar(1.24)
+          .project(camera);
+        const x = (midProj.x * 0.5 + 0.5) * container.clientWidth;
+        const y = (-midProj.y * 0.5 + 0.5) * container.clientHeight;
+        angleEl.style.opacity = midProj.z <= 1 ? '1' : '0';
+        angleEl.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, -50%)`;
+      } else if (angleEl) {
+        angleEl.style.opacity = '0';
+      }
+
+      return stillRelaxing;
+    });
+    renderLoopRef.current = demandLoop;
+    demandLoop.requestRender();
+
+    const onVisibilityChange = () => {
+      if (!document.hidden) demandLoop.requestRender();
     };
-    animate();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const w = Math.max(entry.contentRect.width, 100);
+        const h = Math.max(entry.contentRect.height, 100);
+        const nextProfile = getCompactRenderProfile(w);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, nextProfile.maxDpr));
+        syncShadowMapSize(key, nextProfile.shadowMapSize);
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h);
+        demandLoop.requestRender();
+      }
+    });
+    ro.observe(container);
 
     return () => {
-      cancelAnimationFrame(raf);
+      demandLoop.dispose();
+      renderLoopRef.current = null;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       detachWebglLifecycle();
       controls.removeEventListener('start', onControlsStart);
+      controls.removeEventListener('change', onControlsChange);
+      controls.removeEventListener('end', onControlsEnd);
       ro.disconnect();
       controls.dispose();
+      key.shadow.map?.dispose();
       renderer.dispose();
       floorGeo.dispose();
       floorMat.dispose();
@@ -714,10 +771,14 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
         botRing.position.z = -0.62;
         grp.add(topRing, botRing);
       }
+      renderLoopRef.current?.requestRender();
       return;
     }
 
-    if (!effectiveShowHybrids || !hybridSpec.m) return;
+    if (!effectiveShowHybrids || !hybridSpec.m) {
+      renderLoopRef.current?.requestRender();
+      return;
+    }
 
     const profiles = buildHybridLatheProfiles(hybridSpec.m, 1.85, 32);
     const posGeo = new THREE.LatheGeometry(
@@ -878,7 +939,17 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
         }
       }
     }
+    renderLoopRef.current?.requestRender();
   }, [activeMultiModel, effectiveShowHybrids, hybridSpec, solved.bondDirs, solved.loneDirs, doubleCount]);
+
+  useEffect(() => {
+    renderLoopRef.current?.setContinuous(autoRotate && !drawingActive);
+    renderLoopRef.current?.requestRender();
+  }, [autoRotate, drawingActive]);
+
+  useEffect(() => {
+    renderLoopRef.current?.requestRender();
+  }, [singleCount, doubleCount, loneCount, showLonePairs, showAngles, showDipole, multiCenter]);
 
   useEffect(() => {
     const cam = cameraRef.current;
@@ -894,6 +965,7 @@ export const VseprStudio: React.FC<VseprStudioProps> = ({
     }
     ctrl.target.set(0, 0, 0);
     ctrl.update();
+    renderLoopRef.current?.requestRender();
   }, [multiCenter, resetSignal]);
 
   // Strict domain-count guards using isValidVseprConfig — prevents AX3E3 or degenerate 1-ligand states!

@@ -1,13 +1,15 @@
 import type { ReactionLocaleText } from './index';
 
+export type EnglishReactionExtras = Pick<
+  ReactionLocaleText,
+  'equation' | 'stageDetails' | 'orbitalDescriptions' | 'energyLabels' | 'reference'
+>;
+
 /**
  * Full English instructional copy (stages, orbitals, equations, references) for all curated
  * non-SN2 mechanisms so English mode contains zero Vietnamese scientific copy leaks.
  */
-export const ENGLISH_REACTION_DETAILS: Record<
-  string,
-  Pick<ReactionLocaleText, 'equation' | 'stageDetails' | 'orbitalDescriptions' | 'energyLabels' | 'reference'>
-> = {
+export const ENGLISH_REACTION_DETAILS: Record<string, EnglishReactionExtras> = {
   'e2-antiperiplanar': {
     equation: 'HO⁻ + 2-bromobutane → (E)-but-2-ene + H₂O + Br⁻',
     stageDetails: [

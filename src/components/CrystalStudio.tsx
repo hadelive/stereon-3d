@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { Box, Grid2x2, Hexagon, Layers, RefreshCw, RotateCcw } from 'lucide-react';
@@ -21,6 +21,13 @@ import {
 } from '../chemistry/crystalLattices';
 import { SelfCheckPanel } from './SelfCheckPanel';
 import { attachWebglContextLifecycle } from './webglLifecycle';
+import {
+  bumpRenderTelemetry,
+  createDemandRenderLoop,
+  DemandRenderLoop,
+  getCompactRenderProfile,
+  syncShadowMapSize
+} from './webglRenderLoop';
 
 export type { CrystalId };
 
@@ -470,10 +477,11 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
   drawingActiveRef.current = drawingActive;
   const onViewportChangeRef = useRef(onViewportChange);
   onViewportChangeRef.current = onViewportChange;
+  const renderLoopRef = useRef<DemandRenderLoop | null>(null);
   const contextLostRef = useRef<boolean>(false);
   const [contextLost, setContextLost] = useState<boolean>(false);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
@@ -481,13 +489,14 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
     scene.fog = new THREE.Fog(0xf1eee7, 10, 28);
     const width = Math.max(container.clientWidth, 320);
     const height = Math.max(container.clientHeight, 320);
+    const profile = getCompactRenderProfile(width);
 
     const camera = new THREE.PerspectiveCamera(36, width / height, 0.1, 100);
     camera.position.set(6.4, 5.0, 7.6);
     cameraRef.current = camera;
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, profile.maxDpr));
     renderer.setSize(width, height);
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -502,6 +511,7 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
       onRestored: () => {
         contextLostRef.current = false;
         setContextLost(false);
+        renderLoopRef.current?.requestRender();
       }
     });
 
@@ -512,14 +522,21 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
     controls.maxDistance = 20;
     controls.update();
     controlsRef.current = controls;
-    const onControlsStart = () => onViewportChangeRef.current?.();
+    const onControlsStart = () => {
+      onViewportChangeRef.current?.();
+      renderLoopRef.current?.requestRender(450);
+    };
+    const onControlsChange = () => renderLoopRef.current?.requestRender();
+    const onControlsEnd = () => renderLoopRef.current?.requestRender(450);
     controls.addEventListener('start', onControlsStart);
+    controls.addEventListener('change', onControlsChange);
+    controls.addEventListener('end', onControlsEnd);
 
     scene.add(new THREE.HemisphereLight(0xfffdf8, 0xd4cdc0, 1.12));
     const key = new THREE.DirectionalLight(0xfff9ee, 1.75);
     key.position.set(6, 11, 7);
     key.castShadow = true;
-    key.shadow.mapSize.set(2048, 2048);
+    key.shadow.mapSize.set(profile.shadowMapSize, profile.shadowMapSize);
     key.shadow.radius = 3.2;
     scene.add(key);
 
@@ -555,21 +572,8 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
       cylinder: new THREE.CylinderGeometry(0.055, 0.055, 1, 14)
     };
 
-    const ro = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        const w = Math.max(entry.contentRect.width, 100);
-        const h = Math.max(entry.contentRect.height, 100);
-        camera.aspect = w / h;
-        camera.updateProjectionMatrix();
-        renderer.setSize(w, h);
-      }
-    });
-    ro.observe(container);
-
-    let raf = 0;
-    const animate = () => {
-      raf = requestAnimationFrame(animate);
-      if (contextLostRef.current || document.hidden) return;
+    const demandLoop = createDemandRenderLoop(() => {
+      if (contextLostRef.current || document.hidden) return false;
       controls.enabled = !drawingActiveRef.current;
       if (!drawingActiveRef.current) {
         controls.autoRotate = autoRotateRef.current;
@@ -582,15 +586,63 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
         scene.fog.far = Math.max(18, camDist * 2.6);
       }
       renderer.render(scene, camera);
+      bumpRenderTelemetry();
+      return false;
+    });
+    renderLoopRef.current = demandLoop;
+    demandLoop.requestRender();
+
+    const onVisibilityChange = () => {
+      if (!document.hidden) demandLoop.requestRender();
     };
-    animate();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const w = Math.max(entry.contentRect.width, 100);
+        const h = Math.max(entry.contentRect.height, 100);
+        const nextProfile = getCompactRenderProfile(w);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, nextProfile.maxDpr));
+        syncShadowMapSize(key, nextProfile.shadowMapSize);
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h);
+        demandLoop.requestRender();
+      }
+    });
+    ro.observe(container);
 
     return () => {
-      cancelAnimationFrame(raf);
+      demandLoop.dispose();
+      renderLoopRef.current = null;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       detachWebglLifecycle();
       controls.removeEventListener('start', onControlsStart);
+      controls.removeEventListener('change', onControlsChange);
+      controls.removeEventListener('end', onControlsEnd);
       ro.disconnect();
       controls.dispose();
+      const disposedMats = new Set<THREE.Material>();
+      const sg = sharedGeoRef.current;
+      while (grp.children.length > 0) {
+        const obj = grp.children[0];
+        grp.remove(obj);
+        const geo = (obj as THREE.Mesh).geometry;
+        if (geo && geo !== sg?.sphere && geo !== sg?.cylinder) {
+          geo.dispose();
+        }
+        const mat = (obj as THREE.Mesh).material;
+        if (mat) {
+          const list = Array.isArray(mat) ? mat : [mat];
+          for (const m of list) {
+            if (!disposedMats.has(m)) {
+              m.dispose();
+              disposedMats.add(m);
+            }
+          }
+        }
+      }
+      key.shadow.map?.dispose();
       renderer.dispose();
       floorGeo.dispose();
       floorMat.dispose();
@@ -605,11 +657,17 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
   }, []);
 
   useEffect(() => {
+    renderLoopRef.current?.setContinuous(autoRotate && !drawingActive);
+    renderLoopRef.current?.requestRender();
+  }, [autoRotate, drawingActive]);
+
+  useEffect(() => {
     if (resetSignal === 0) return;
     if (cameraRef.current && controlsRef.current) {
       cameraRef.current.position.set(6.4, 5.0, 7.6);
       controlsRef.current.target.set(0, 0, 0);
       controlsRef.current.update();
+      renderLoopRef.current?.requestRender();
     }
   }, [resetSignal]);
 
@@ -689,6 +747,7 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
       if (floorGroupRef.current) {
         floorGroupRef.current.position.y = Math.min(-2.8, minAtomY - 0.85);
       }
+      renderLoopRef.current?.requestRender();
       return;
     }
 
@@ -946,6 +1005,7 @@ export const CrystalStudio: React.FC<CrystalStudioProps> = ({
       const borderMat = new THREE.LineBasicMaterial({ color: 0xc84324 });
       grp.add(new THREE.Line(borderGeo, borderMat));
     }
+    renderLoopRef.current?.requestRender();
   }, [crystal.id, unitData, effectiveExplode, effectiveSlice, effectiveSupercell, showBox, cageActive, activeVoids, activeMiller]);
 
   const crystalLabels: Record<CrystalId, string> = {

@@ -21,6 +21,7 @@
 
   /* Restrained Braun vermilion signal */
   --accent: #c84324;
+  --accent-text: #a8351a;
   --accent-hover: #a8351a;
   --accent-soft: rgba(200, 67, 36, 0.09);
   --accent-border: rgba(200, 67, 36, 0.34);
