@@ -1160,7 +1160,7 @@ export const MoleculeViewer3D: React.FC<MoleculeViewer3DProps> = ({
           }
 
           const offsetDist = isCompact ? 46 : 54;
-          const safeTop = isCompact ? 88 : 74;
+          const safeTop = isCompact ? 168 : 74;
           const safeBottom = h - (isCompact ? 104 : 84);
 
           for (let i = 0; i < dists.length; i++) {
