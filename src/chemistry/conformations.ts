@@ -8,8 +8,8 @@ import {
 } from './math';
 import { e2Antiperiplanar } from './reactions/e2Antiperiplanar';
 
-export type ConformationSampleId = 'butane' | 'e2';
-export type ConformationChallengeId = 'none' | 'lowest' | 'highest' | 'e2';
+export type ConformationSampleId = 'butane' | 'e2' | 'cyclohexane';
+export type ConformationChallengeId = 'none' | 'lowest' | 'highest' | 'e2' | 'chair';
 
 export interface ConformationAtom {
   id: string;
@@ -126,6 +126,34 @@ export const CONFORMATION_CHALLENGES: Record<
     successExplanation: {
       vi: 'Đã mở khóa phản ứng E2! Ở cấu dạng anti-periplanar 180°, cặp electron σ(C3–Hβ) đổ thẳng vào thùy sau σ*(C2–Br) đồng thời hai nhóm –CH₃ nằm đối diện nhau nên tạo chọn lọc (E)-but-2-ene.',
       en: 'E2 unlocked! In the 180° anti-periplanar conformer, σ(C3–Hβ) flows straight into the backside σ*(C2–Br) lobe while the two –CH₃ groups sit opposite each other, yielding (E)-but-2-ene.'
+    }
+  },
+  chair: {
+    id: 'chair',
+    sample: 'cyclohexane',
+    startPhi: 0,
+    toleranceDeg: 0,
+    title: {
+      vi: 'Lật ghế trans-1,2-dimethylcyclohexane bền nhất',
+      en: 'Flip trans-1,2-Dimethylcyclohexane to Lowest Energy'
+    },
+    prompt: {
+      vi: 'Kéo nguyên tử C1 đi xuống (hoặc kéo thanh lật ghế) để chuyển vòng cyclohexane sang cấu dạng ghế ổn định nhất.',
+      en: 'Pull carbon C1 downward (or scrub the ring-flip bar) to invert the ring into its lowest-energy chair conformer.'
+    },
+    hints: [
+      {
+        vi: 'Ở Ghế 1 ban đầu, hai nhóm –CH₃ đang nằm ở vị trí trục (axial) gây cản trở 1,3-diaxial mạnh (bật Vỏ vdW để thấy rõ).',
+        en: 'In starting Chair 1, both –CH₃ groups sit axial and suffer severe 1,3-diaxial steric clash (toggle vdW Shell to see it).'
+      },
+      {
+        vi: 'Lật hoàn toàn vòng qua Nửa ghế và Thuyền xoắn sang Ghế 2 (100%) để đưa cả hai nhóm –CH₃ ra vị trí lưỡng xích đạo (eq, eq).',
+        en: 'Invert completely through Half-Chair and Twist-Boat to Chair 2 (100%) so both –CH₃ groups move diequatorial (eq, eq).'
+      }
+    ],
+    successExplanation: {
+      vi: 'Chính xác! Lật ghế sang Ghế 2 chuyển đồng thời cả hai nhóm –CH₃ từ lưỡng trục (ax, ax) sang lưỡng xích đạo (eq, eq) mà vẫn giữ nguyên cấu hình trans (C1 hướng lên, C2 hướng xuống), giải phóng hoàn toàn cản trở 1,3-diaxial.',
+      en: 'Correct! Ring inversion to Chair 2 moves both –CH₃ groups from crowded diaxial (ax, ax) to stable diequatorial (eq, eq) while preserving trans (C1 up, C2 down) stereochemistry.'
     }
   }
 };

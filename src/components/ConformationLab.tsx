@@ -28,7 +28,16 @@ import {
   normalizePhi360,
   projectNewmanSpokes
 } from '../chemistry/conformations';
-import { distance3 } from '../chemistry/math';
+import {
+  buildCyclohexaneConformation,
+  CYCLOHEXANE_LANDMARKS,
+  CYCLOHEXANE_PRESETS,
+  cyclohexaneQualitativeEnergy,
+  CyclohexanePresetId,
+  evaluateChairFlipChallenge,
+  evaluateCyclohexaneRing
+} from '../chemistry/cyclohexane';
+import { clamp, distance3 } from '../chemistry/math';
 import { e2Antiperiplanar } from '../chemistry/reactions/e2Antiperiplanar';
 import { getElementStyle } from '../chemistry/parsers';
 import { attachWebglContextLifecycle } from './webglLifecycle';
@@ -284,11 +293,112 @@ const ButaneEnergySvg: React.FC<{
   );
 };
 
+/** Qualitative 7-landmark ring-flip energy SVG for Cyclohexane (Chair -> Half-Chair -> Twist-Boat -> Boat -> Chair) */
+const CyclohexaneEnergySvg: React.FC<{
+  presetId: CyclohexanePresetId;
+  flip: number;
+  locale: Locale;
+  onSelectFlip: (nextFlip: number) => void;
+}> = ({ presetId, flip, locale, onSelectFlip }) => {
+  const width = 312;
+  const height = 132;
+  const padL = 20;
+  const padR = 16;
+  const padT = 18;
+  const padB = 28;
+  const innerW = width - padL - padR;
+  const innerH = height - padT - padB;
+
+  const toX = (s: number) => padL + clamp(s, 0, 1) * innerW;
+  const toY = (e: number) => padT + (1 - clamp(e, 0, 1)) * innerH;
+
+  const pathD = useMemo(() => {
+    const pts: string[] = [];
+    for (let i = 0; i <= 100; i++) {
+      const s = i / 100;
+      const e = cyclohexaneQualitativeEnergy(presetId, s);
+      pts.push(`${i === 0 ? 'M' : 'L'}${toX(s).toFixed(1)},${toY(e).toFixed(1)}`);
+    }
+    return pts.join(' ');
+  }, [presetId]);
+
+  const curE = cyclohexaneQualitativeEnergy(presetId, flip);
+  const curX = toX(flip);
+  const curY = toY(curE);
+  const keyTicks = [
+    { s: 0, lbl: locale === 'vi' ? 'Ghế 1' : 'C1' },
+    { s: 0.22, lbl: 'HC‡' },
+    { s: 0.5, lbl: locale === 'vi' ? 'Thuyền' : 'Boat' },
+    { s: 0.78, lbl: 'HC′‡' },
+    { s: 1, lbl: locale === 'vi' ? 'Ghế 2' : 'C2' }
+  ];
+
+  return (
+    <div className="butane-energy-wrap">
+      <div className="energy-qual-caption">
+        {locale === 'vi'
+          ? 'Năng lượng tương đối · mô hình định tính'
+          : 'Relative energy · qualitative model'}
+      </div>
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        className="butane-energy-svg"
+        role="slider"
+        tabIndex={0}
+        aria-label={
+          locale === 'vi'
+            ? 'Đồ thị thế năng lật ghế Cyclohexane định tính'
+            : 'Qualitative cyclohexane ring-flip energy profile'
+        }
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(flip * 100)}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowRight') {
+            e.preventDefault();
+            onSelectFlip(clamp(flip + (e.shiftKey ? 0.1 : 0.04), 0, 1));
+          } else if (e.key === 'ArrowLeft') {
+            e.preventDefault();
+            onSelectFlip(clamp(flip - (e.shiftKey ? 0.1 : 0.04), 0, 1));
+          }
+        }}
+        onClick={(ev) => {
+          const rect = ev.currentTarget.getBoundingClientRect();
+          const frac = (((ev.clientX - rect.left) / rect.width) * width - padL) / innerW;
+          onSelectFlip(clamp(frac, 0, 1));
+        }}
+      >
+        <line x1={padL} y1={padT + innerH} x2={width - padR} y2={padT + innerH} className="energy-axis" />
+        <line x1={padL} y1={padT} x2={padL} y2={padT + innerH} className="energy-axis" />
+
+        {keyTicks.map((tk) => {
+          const x = toX(tk.s);
+          return (
+            <g key={tk.lbl}>
+              <line x1={x} y1={padT} x2={x} y2={padT + innerH} className="energy-grid" />
+              <text x={x} y={height - 8} textAnchor="middle" className="energy-tick-text">
+                {tk.lbl}
+              </text>
+            </g>
+          );
+        })}
+
+        <path d={pathD} className="energy-curve-path" />
+        <line x1={curX} y1={padT} x2={curX} y2={padT + innerH} className="energy-cursor-line" />
+        <circle cx={curX} cy={curY} r={5} className="energy-cursor-dot" />
+      </svg>
+    </div>
+  );
+};
+
 interface SharedScenePool {
   sphereGeo: THREE.SphereGeometry;
   cylGeo: THREE.CylinderGeometry;
   haloGeo: THREE.TorusGeometry;
   lobeGeo: THREE.LatheGeometry;
+  clashGeo: THREE.BufferGeometry;
+  clashMat: THREE.LineDashedMaterial;
+  clashLines: THREE.LineSegments;
   atomMats: Map<string, THREE.MeshPhysicalMaterial>;
   vdwMats: Map<string, THREE.MeshPhysicalMaterial>;
   bondNormalMat: THREE.MeshPhysicalMaterial;
@@ -325,11 +435,19 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
     return normalizePhi360(initialState.phi);
   });
   const [undoPhi, setUndoPhi] = useState<number | null>(null);
+  const [chairPreset, setChairPreset] = useState<CyclohexanePresetId>(
+    initialState.challenge === 'chair' ? 'trans12' : (initialState.chairPreset ?? 'methyl')
+  );
+  const [flip, setFlip] = useState<number>(
+    initialState.challenge === 'chair' ? 0 : clamp(initialState.flip ?? 0, 0, 1)
+  );
+  const [undoFlip, setUndoFlip] = useState<number | null>(null);
+  const [chairPlaying, setChairPlaying] = useState<boolean>(false);
   const [snapDetents, setSnapDetents] = useState<boolean>(false);
   const [viewMode, setViewMode] = useState<'default' | 'newman'>(
     initialState.sample === 'butane' ? 'newman' : 'default'
   );
-  const [showVdw, setShowVdw] = useState<boolean>(false);
+  const [showVdw, setShowVdw] = useState<boolean>(initialState.challenge === 'chair');
   const [hintLevel, setHintLevel] = useState<0 | 1 | 2>(0);
   // challengeUnlocked unlocks the explanation & energy curve once solved; live badge tracks current angle honestly
   const [challengeUnlocked, setChallengeUnlocked] = useState<boolean>(false);
@@ -342,25 +460,39 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
   const contextLostRef = useRef<boolean>(false);
   const [resetSignal, setResetSignal] = useState<number>(0);
 
-  // Sync URL contract (challenge links omit phi so sharing always opens fresh unsolved pose)
+  // Sync URL contract (challenge links omit phi & s so sharing always opens fresh unsolved pose)
   useEffect(() => {
     onStateChange?.({
       sample,
       phi: normalizePhi360(phi),
-      challenge
+      challenge,
+      chairPreset,
+      flip
     });
-  }, [sample, phi, challenge, onStateChange]);
+  }, [sample, phi, challenge, chairPreset, flip, onStateChange]);
 
   useEffect(() => () => window.clearTimeout(toastTimerRef.current), []);
 
-  // Pause E2 animation immediately whenever the presenter enables the annotation pen
+  // Pause animations immediately whenever the presenter enables the annotation pen
   useEffect(() => {
-    if (drawingActive && e2Playing) {
-      setE2Playing(false);
+    if (drawingActive) {
+      if (e2Playing) setE2Playing(false);
+      if (chairPlaying) setChairPlaying(false);
     }
-  }, [drawingActive, e2Playing]);
+  }, [drawingActive, e2Playing, chairPlaying]);
 
   const model = useMemo(() => {
+    if (sample === 'cyclohexane') {
+      const ch = buildCyclohexaneConformation(chairPreset, flip);
+      return {
+        atoms: ch.atoms,
+        bonds: ch.bonds,
+        signedPhi: Number.NaN,
+        butaneEnergy: null,
+        e2Alignment: null,
+        chair: ch
+      };
+    }
     if (sample === 'butane') {
       const b = buildButaneConformation(phi);
       return {
@@ -368,7 +500,8 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
         bonds: b.bonds,
         signedPhi: b.signedPhi,
         butaneEnergy: b.energy,
-        e2Alignment: null
+        e2Alignment: null,
+        chair: null
       };
     }
     const e = buildE2Conformation(phi, {
@@ -380,9 +513,10 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
       bonds: e.bonds,
       signedPhi: e.alignment.phiHBeta,
       butaneEnergy: null,
-      e2Alignment: e.alignment
+      e2Alignment: e.alignment,
+      chair: null
     };
-  }, [sample, phi, e2Unlocked, e2T]);
+  }, [sample, phi, e2Unlocked, e2T, chairPreset, flip]);
 
   const activeChallengeSpec =
     challenge !== 'none' ? CONFORMATION_CHALLENGES[challenge] : null;
@@ -395,8 +529,52 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
     if (sample === 'e2') {
       return e2Unlocked || Boolean(model.e2Alignment?.alignedForE);
     }
+    if (sample === 'cyclohexane' && challenge === 'chair') {
+      return evaluateChairFlipChallenge(flip);
+    }
     return false;
-  }, [sample, challenge, phi, e2Unlocked, model.e2Alignment]);
+  }, [sample, challenge, phi, flip, e2Unlocked, model.e2Alignment]);
+
+  const checkProgressAfterSetFlip = useCallback(
+    (nextFlip: number) => {
+      if (sample === 'cyclohexane' && challenge === 'chair') {
+        if (!challengeUnlocked && evaluateChairFlipChallenge(nextFlip)) {
+          setFlip(1);
+          setChallengeUnlocked(true);
+        }
+      }
+    },
+    [sample, challenge, challengeUnlocked]
+  );
+
+  // Smooth Cyclohexane Chair Flip playback (0 -> 1) using ref (zero impure state-updater mutation!)
+  const flipRef = useRef<number>(flip);
+  flipRef.current = flip;
+  useEffect(() => {
+    if (!chairPlaying || sample !== 'cyclohexane' || drawingActive) return;
+    if (challenge === 'chair' && !challengeUnlocked) {
+      setChairPlaying(false);
+      return;
+    }
+    let rafId = 0;
+    let last = performance.now();
+    const tick = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      const next = flipRef.current + dt * 0.32;
+      if (next >= 1) {
+        flipRef.current = 1;
+        setFlip(1);
+        setChairPlaying(false);
+        return;
+      }
+      flipRef.current = next;
+      setFlip(next);
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [chairPlaying, sample, drawingActive, challenge, challengeUnlocked]);
 
   // Snap ONCE on initial completion so subsequent ArrowRight/ArrowLeft exploration never gets stuck at 180°!
   const checkProgressAfterSetPhi = useCallback(
@@ -448,17 +626,27 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
     return () => cancelAnimationFrame(rafId);
   }, [e2Playing, e2Unlocked, sample, drawingActive]);
 
-  const selectMode = (nextSample: ConformationSampleId, nextChallenge: ConformationChallengeId) => {
+  const selectMode = (
+    nextSample: ConformationSampleId,
+    nextChallenge: ConformationChallengeId,
+    nextChairPreset?: CyclohexanePresetId
+  ) => {
     onViewportChange?.();
     setE2Playing(false);
     setE2Unlocked(false);
     setE2T(0);
+    setChairPlaying(false);
     setChallengeUnlocked(false);
     setHintLevel(0);
     setUndoPhi(null);
+    setUndoFlip(null);
     setSample(nextSample);
     setChallenge(nextChallenge);
-    if (nextChallenge !== 'none') {
+    if (nextSample === 'cyclohexane') {
+      setChairPreset(nextChallenge === 'chair' ? 'trans12' : (nextChairPreset ?? chairPreset));
+      setFlip(0);
+      setShowVdw(nextChallenge === 'chair');
+    } else if (nextChallenge !== 'none') {
       setSnapDetents(false);
       setPhi(CONFORMATION_CHALLENGES[nextChallenge].startPhi);
     } else {
@@ -473,9 +661,15 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
     setE2Playing(false);
     setE2Unlocked(false);
     setE2T(0);
+    setChairPlaying(false);
     setChallengeUnlocked(false);
     setHintLevel(0);
     setUndoPhi(null);
+    setUndoFlip(null);
+    if (sample === 'cyclohexane') {
+      setFlip(0);
+      return;
+    }
     const startAngle =
       challenge !== 'none'
         ? CONFORMATION_CHALLENGES[challenge].startPhi
@@ -493,7 +687,13 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
     params.set('lesson', 'conformation');
     params.set('sample', sample);
     const shareChallenge: ConformationChallengeId =
-      challenge !== 'none' ? challenge : sample === 'e2' ? 'e2' : 'lowest';
+      challenge !== 'none'
+        ? challenge
+        : sample === 'e2'
+          ? 'e2'
+          : sample === 'cyclohexane'
+            ? 'chair'
+            : 'lowest';
     params.set('challenge', shareChallenge);
     const url = `${window.location.origin}${window.location.pathname}?${params.toString()}`;
     try {
@@ -533,15 +733,33 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
     radius: number;
     knobX: number;
     knobY: number;
+    tangentX: number;
+    tangentY: number;
     visible: boolean;
     sideOnBlocked: boolean;
     sign: 1 | -1;
-  }>({ cx: 0, cy: 0, radius: 74, knobX: 0, knobY: -74, visible: false, sideOnBlocked: false, sign: 1 });
+  }>({
+    cx: 0,
+    cy: 0,
+    radius: 74,
+    knobX: 0,
+    knobY: -74,
+    tangentX: 0,
+    tangentY: 1,
+    visible: false,
+    sideOnBlocked: false,
+    sign: 1
+  });
 
   const modelRef = useRef(model);
   modelRef.current = model;
   const sampleRef = useRef(sample);
   sampleRef.current = sample;
+  const viewModeRef = useRef(viewMode);
+  viewModeRef.current = viewMode;
+  const e2UnlockedRef = useRef(e2Unlocked);
+  e2UnlockedRef.current = e2Unlocked;
+  const fitCameraRef = useRef<() => void>(() => {});
 
   // Initialize Three.js WebGL stage + shared pooled geometries/materials ONCE
   useEffect(() => {
@@ -624,11 +842,29 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
     scene.add(orbGroup);
     orbGroupRef.current = orbGroup;
 
+    const clashGeo = new THREE.BufferGeometry();
+    clashGeo.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(24 * 3), 3));
+    // Preallocate lineDistance attribute once so updates never churn GPU buffers!
+    clashGeo.setAttribute('lineDistance', new THREE.Float32BufferAttribute(new Float32Array(24), 1));
+    clashGeo.setDrawRange(0, 0);
+    const clashMat = new THREE.LineDashedMaterial({
+      color: 0xc84324,
+      dashSize: 0.14,
+      gapSize: 0.1,
+      transparent: true,
+      opacity: 0.9
+    });
+    const clashLines = new THREE.LineSegments(clashGeo, clashMat);
+    scene.add(clashLines);
+
     const pool: SharedScenePool = {
       sphereGeo: new THREE.SphereGeometry(1, 28, 20),
       cylGeo: new THREE.CylinderGeometry(1, 1, 1, 16),
       haloGeo: new THREE.TorusGeometry(0.42, 0.045, 12, 32),
       lobeGeo: createOrbitalLobeGeo(),
+      clashGeo,
+      clashMat,
+      clashLines,
       atomMats: new Map(),
       vdwMats: new Map(),
       bondNormalMat: new THREE.MeshPhysicalMaterial({ color: 0x52525b, roughness: 0.36 }),
@@ -660,18 +896,58 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
     };
     poolRef.current = pool;
 
+    const fitCamera = () => {
+      const aspect = Math.max(0.45, camera.aspect);
+      const tanHalfV = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+      const tanHalfH = tanHalfV * aspect;
+      const minHalfTan = Math.min(tanHalfV, tanHalfH);
+
+      let dir: THREE.Vector3;
+      let boundRadius: number;
+      if (sampleRef.current === 'cyclohexane') {
+        // Bound radius 4.25 Å covers C1/C2 equatorial methyls + H + vdW cleanly on 390x420 mobile AND desktop!
+        dir = new THREE.Vector3(3.4, 2.5, 6.2).normalize();
+        boundRadius = 4.25;
+      } else if (sampleRef.current === 'e2' && e2UnlockedRef.current) {
+        dir =
+          viewModeRef.current === 'newman'
+            ? new THREE.Vector3(14.8, 0.15, 0.1).normalize()
+            : new THREE.Vector3(5.4, 2.4, 13.8).normalize();
+        boundRadius = 4.65;
+      } else if (viewModeRef.current === 'newman') {
+        dir = new THREE.Vector3(7.8, 0.12, 0.08).normalize();
+        boundRadius = 2.65;
+      } else if (sampleRef.current === 'e2') {
+        dir = new THREE.Vector3(5.8, 2.4, 7.2).normalize();
+        boundRadius = 3.25;
+      } else {
+        dir = new THREE.Vector3(5.0, 2.3, 5.4).normalize();
+        boundRadius = 2.65;
+      }
+
+      // Guarantee every atom fits strictly within ~80% of the narrower frustum axis
+      const dist = Math.max(6.2, boundRadius / (0.8 * minHalfTan));
+      camera.position.copy(dir.multiplyScalar(dist));
+      controls.target.set(0, 0, 0);
+      controls.update();
+    };
+    fitCameraRef.current = fitCamera;
+
     const onResize = () => {
       const w = Math.max(container.clientWidth, 320);
       const h = Math.max(container.clientHeight, 320);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      fitCamera();
     };
     const ro = new ResizeObserver(onResize);
     ro.observe(container);
 
     const tmpCenter = new THREE.Vector3();
     const tmpKnob = new THREE.Vector3();
+    const tmpNext = new THREE.Vector3();
+    const tmpPrev = new THREE.Vector3();
     const tmpCamDir = new THREE.Vector3();
     const c2ToC3 = new THREE.Vector3(-1, 0, 0);
 
@@ -701,21 +977,44 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
 
           const activeAtoms = modelRef.current.atoms;
           const refAtom = activeAtoms.find((a) =>
-            sampleRef.current === 'butane' ? a.id === 'me3' : a.id === 'h_beta'
+            sampleRef.current === 'cyclohexane'
+              ? a.id === 'c1'
+              : sampleRef.current === 'butane'
+                ? a.id === 'me3'
+                : a.id === 'h_beta'
           );
           let knobX = cx;
           let knobY = cy - 78;
+          let tangentX = 0;
+          let tangentY = 1;
           const radius = Math.max(58, Math.min(86, Math.min(w, h) * 0.16));
           if (refAtom) {
             tmpKnob.set(refAtom.pos[0], refAtom.pos[1], refAtom.pos[2]).project(camera);
             const sx = (tmpKnob.x * 0.5 + 0.5) * w;
             const sy = (-tmpKnob.y * 0.5 + 0.5) * h;
-            const dx = sx - cx;
-            const dy = sy - cy;
-            const d = Math.hypot(dx, dy);
-            if (d > 4) {
-              knobX = cx + (dx / d) * radius;
-              knobY = cy + (dy / d) * radius;
+            if (sampleRef.current === 'cyclohexane') {
+              knobX = sx;
+              knobY = sy;
+              // Compute true projected screen-space direction from Chair 1 C1 -> Chair 2 C1 so drag always matches visible motion!
+              const r0 = evaluateCyclohexaneRing(0)[0];
+              const r1 = evaluateCyclohexaneRing(1)[0];
+              tmpPrev.set(r0[0], r0[1], r0[2]).project(camera);
+              tmpNext.set(r1[0], r1[1], r1[2]).project(camera);
+              const tx = ((tmpNext.x - tmpPrev.x) * 0.5) * w;
+              const ty = (-(tmpNext.y - tmpPrev.y) * 0.5) * h;
+              const tLen = Math.hypot(tx, ty);
+              if (tLen > 4) {
+                tangentX = tx / tLen;
+                tangentY = ty / tLen;
+              }
+            } else {
+              const dx = sx - cx;
+              const dy = sy - cy;
+              const d = Math.hypot(dx, dy);
+              if (d > 4) {
+                knobX = cx + (dx / d) * radius;
+                knobY = cy + (dy / d) * radius;
+              }
             }
           }
 
@@ -725,13 +1024,15 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
               Math.abs(prev.cy - cy) < 0.7 &&
               Math.abs(prev.knobX - knobX) < 0.7 &&
               Math.abs(prev.knobY - knobY) < 0.7 &&
+              Math.abs(prev.tangentX - tangentX) < 0.03 &&
+              Math.abs(prev.tangentY - tangentY) < 0.03 &&
               prev.sign === sign &&
               prev.sideOnBlocked === sideOnBlocked &&
               prev.visible
             ) {
               return prev;
             }
-            return { cx, cy, radius, knobX, knobY, visible: true, sideOnBlocked, sign };
+            return { cx, cy, radius, knobX, knobY, tangentX, tangentY, visible: true, sideOnBlocked, sign };
           });
         }
       }
@@ -748,6 +1049,9 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
       // Explicitly dispose ALL owned geometries, materials, and shadow map BEFORE renderer.dispose()
       molGroup.clear();
       orbGroup.clear();
+      scene.remove(pool.clashLines);
+      pool.clashGeo.dispose();
+      pool.clashMat.dispose();
       pool.sphereGeo.dispose();
       pool.cylGeo.dispose();
       pool.haloGeo.dispose();
@@ -775,29 +1079,9 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
     };
   }, []);
 
-  // Frame camera cleanly across butane, E2 torsion (well-conditioned 3/4), and E2 playback (no O/Br clipping!)
+  // Frame camera via exact frustum fitter on mode/sample/unlock/reset changes
   useEffect(() => {
-    const cam = cameraRef.current;
-    const ctrl = controlsRef.current;
-    if (!cam || !ctrl) return;
-    const narrowScale = cam.aspect < 1 ? Math.min(1.42, 1 / Math.max(0.62, cam.aspect)) : 1;
-    if (sample === 'e2' && e2Unlocked) {
-      // Generous distance guarantees product H2O (+3.52 Å) and Br- (-3.75 Å) stay inside NDC [-0.86, +0.86]
-      if (viewMode === 'newman') {
-        cam.position.set(14.8 * narrowScale, 0.15, 0.1);
-      } else {
-        cam.position.set(5.4 * narrowScale, 2.4 * narrowScale, 13.8 * narrowScale);
-      }
-    } else if (viewMode === 'newman') {
-      cam.position.set(7.8 * narrowScale, 0.12, 0.08);
-    } else if (sample === 'e2') {
-      // 3/4 view with axisDot ≈ 0.62 -> monotonic circular drag + full substrate visibility
-      cam.position.set(5.8 * narrowScale, 2.4 * narrowScale, 7.2 * narrowScale);
-    } else {
-      cam.position.set(5.0 * narrowScale, 2.3 * narrowScale, 5.4 * narrowScale);
-    }
-    ctrl.target.set(0, 0, 0);
-    ctrl.update();
+    fitCameraRef.current();
   }, [viewMode, sample, e2Unlocked, resetSignal]);
 
   // True in-place mesh pool update (zero per-frame geometry/material allocation!)
@@ -943,7 +1227,29 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
         s2.visible = false;
       }
     }
-  }, [model, showVdw]);
+
+    // Update preallocated dashed vermilion 1,3-diaxial & flagpole clash lines IN PLACE (zero buffer allocations!)
+    const clashAttr = pool.clashGeo.getAttribute('position') as THREE.BufferAttribute;
+    const distAttr = pool.clashGeo.getAttribute('lineDistance') as THREE.BufferAttribute;
+    let clashVerts = 0;
+    if (sample === 'cyclohexane' && model.chair) {
+      for (const cl of model.chair.diaxialClashes) {
+        if (!cl.isClashing || clashVerts + 2 > 24) continue;
+        const pa = posMap.get(cl.fromAtomId);
+        const pb = posMap.get(cl.toAtomId);
+        if (!pa || !pb) continue;
+        clashAttr.setXYZ(clashVerts, pa.x, pa.y, pa.z);
+        clashAttr.setXYZ(clashVerts + 1, pb.x, pb.y, pb.z);
+        distAttr.setX(clashVerts, 0);
+        distAttr.setX(clashVerts + 1, pa.distanceTo(pb));
+        clashVerts += 2;
+      }
+    }
+    clashAttr.needsUpdate = true;
+    distAttr.needsUpdate = true;
+    pool.clashGeo.setDrawRange(0, clashVerts);
+    pool.clashLines.visible = clashVerts > 0;
+  }, [model, showVdw, sample]);
 
   // Pooled E2 HOMO/LUMO orbitals shown ONLY after E2 is unlocked (zero premature spoiler!)
   useEffect(() => {
@@ -981,19 +1287,89 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
   const dragRef = useRef<TorsionDragState | null>(null);
   const torsionLocked = (sample === 'e2' && e2Unlocked) || drawingActive;
 
+  // Camera-projected drag on C1 flap carbon for Cyclohexane Chair Flip (always matches visible C1 motion!)
+  const chairDragRef = useRef<{
+    active: boolean;
+    startX: number;
+    startY: number;
+    tx: number;
+    ty: number;
+    startFlip: number;
+    moved: boolean;
+  } | null>(null);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && dragRef.current?.active) {
-        const outcome = finishTorsionDrag(dragRef.current, true);
-        dragRef.current = null;
-        if (outcome.kind === 'cancel') {
-          setPhi(outcome.restorePhi);
+      if (e.key === 'Escape') {
+        if (dragRef.current?.active) {
+          const outcome = finishTorsionDrag(dragRef.current, true);
+          dragRef.current = null;
+          if (outcome.kind === 'cancel') {
+            setPhi(outcome.restorePhi);
+          }
+        }
+        if (chairDragRef.current?.active) {
+          const prev = chairDragRef.current.startFlip;
+          chairDragRef.current = null;
+          setFlip(prev);
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
+
+  const handleChairPointerDown = (e: React.PointerEvent<SVGElement>) => {
+    if (drawingActive) return;
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setChairPlaying(false);
+    chairDragRef.current = {
+      active: true,
+      startX: e.clientX,
+      startY: e.clientY,
+      tx: ringLayout.tangentX,
+      ty: ringLayout.tangentY,
+      startFlip: flip,
+      moved: false
+    };
+    onViewportChange?.();
+  };
+
+  const handleChairPointerMove = (e: React.PointerEvent<SVGElement>) => {
+    const cur = chairDragRef.current;
+    if (!cur?.active) return;
+    e.stopPropagation();
+    const proj = (e.clientX - cur.startX) * cur.tx + (e.clientY - cur.startY) * cur.ty;
+    if (Math.abs(proj) > 3) cur.moved = true;
+    setFlip(clamp(cur.startFlip + proj / 120, 0, 1));
+  };
+
+  const handleChairPointerEnd = (e: React.PointerEvent<SVGElement>, cancelled: boolean) => {
+    const cur = chairDragRef.current;
+    if (!cur?.active) return;
+    e.stopPropagation();
+    chairDragRef.current = null;
+    if (cancelled || !cur.moved) {
+      setFlip(cur.startFlip);
+      return;
+    }
+    setUndoFlip(cur.startFlip);
+    const proj = (e.clientX - cur.startX) * cur.tx + (e.clientY - cur.startY) * cur.ty;
+    const finalFlip = clamp(cur.startFlip + proj / 120, 0, 1);
+    setFlip(finalFlip);
+    checkProgressAfterSetFlip(finalFlip);
+  };
+
+  const handleManualFlipChange = (nextFlip: number) => {
+    if (drawingActive) return;
+    onViewportChange?.();
+    setChairPlaying(false);
+    setUndoFlip(flip);
+    const clamped = clamp(nextFlip, 0, 1);
+    setFlip(clamped);
+    checkProgressAfterSetFlip(clamped);
+  };
 
   const handleRingPointerDown = (e: React.PointerEvent<SVGElement>) => {
     if (torsionLocked) return;
@@ -1055,13 +1431,17 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
   const isE2Eliminating = sample === 'e2' && e2Unlocked && e2T > 0.02;
 
   const headerEquation =
-    sample === 'butane'
+    sample === 'cyclohexane'
       ? hideSpoilers
-        ? `n-Butane (C₄H₁₀) · φ = ${signedPhiDisplay}`
-        : `n-Butane (C₄H₁₀) · ${butaneZone?.label[locale] ?? ''} · φ = ${signedPhiDisplay}`
-      : e2Unlocked
-        ? 'HO⁻ + 2-bromobutane → (E)-but-2-ene + H₂O + Br⁻'
-        : `2-bromobutane + HO⁻ → ? · ∠Hβ–C3–C2–Br = ${signedPhiDisplay}`;
+        ? `${CYCLOHEXANE_PRESETS[chairPreset].title[locale]} (${CYCLOHEXANE_PRESETS[chairPreset].formula}) · ${Math.round(flip * 100)}%`
+        : `${CYCLOHEXANE_PRESETS[chairPreset].title[locale]} · ${model.chair?.stage.label[locale] ?? ''} (${Math.round(flip * 100)}%)`
+      : sample === 'butane'
+        ? hideSpoilers
+          ? `n-Butane (C₄H₁₀) · φ = ${signedPhiDisplay}`
+          : `n-Butane (C₄H₁₀) · ${butaneZone?.label[locale] ?? ''} · φ = ${signedPhiDisplay}`
+        : e2Unlocked
+          ? 'HO⁻ + 2-bromobutane → (E)-but-2-ene + H₂O + Br⁻'
+          : `2-bromobutane + HO⁻ → ? · ∠Hβ–C3–C2–Br = ${signedPhiDisplay}`;
 
   // Live E2 bond metrics when playing elimination (replaces invalid tetrahedral Newman diagram)
   const e2PlaybackMetrics = useMemo(() => {
@@ -1086,8 +1466,48 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
         <div className="viewport-canvas-region">
           <div className="three-canvas-host" ref={containerRef} />
 
-          {/* Interactive circular torsion drag ring (hidden on degenerate side-on views) */}
-          {ringLayout.visible && !ringLayout.sideOnBlocked && !torsionLocked && (
+          {/* Direct 3D Vertical Flip Handle on C1 for Cyclohexane Chair Flip */}
+          {sample === 'cyclohexane' && ringLayout.visible && !drawingActive && (
+            <svg
+              className="torsion-drag-overlay"
+              aria-label={
+                locale === 'vi'
+                  ? 'Nút kéo lật ghế Cyclohexane trên C1 — kéo lên/xuống để lật ghế'
+                  : 'Cyclohexane C1 ring-flip handle — drag up or down to flip chair'
+              }
+            >
+              <g
+                className="chair-flip-handle"
+                onPointerDown={handleChairPointerDown}
+                onPointerMove={handleChairPointerMove}
+                onPointerUp={(e) => handleChairPointerEnd(e, false)}
+                onPointerCancel={(e) => handleChairPointerEnd(e, true)}
+              >
+                <line
+                  x1={ringLayout.knobX - ringLayout.tangentX * 26}
+                  y1={ringLayout.knobY - ringLayout.tangentY * 26}
+                  x2={ringLayout.knobX + ringLayout.tangentX * 26}
+                  y2={ringLayout.knobY + ringLayout.tangentY * 26}
+                  className="chair-flip-guide"
+                />
+                <circle
+                  cx={ringLayout.knobX}
+                  cy={ringLayout.knobY}
+                  r={14}
+                  className="torsion-drag-knob chair-flip-knob"
+                />
+                <circle
+                  cx={ringLayout.knobX}
+                  cy={ringLayout.knobY}
+                  r={4}
+                  className="torsion-drag-knob-core"
+                />
+              </g>
+            </svg>
+          )}
+
+          {/* Interactive circular torsion drag ring for Butane / E2 (hidden on degenerate side-on views) */}
+          {sample !== 'cyclohexane' && ringLayout.visible && !ringLayout.sideOnBlocked && !torsionLocked && (
             <svg
               className="torsion-drag-overlay"
               aria-label={
@@ -1163,7 +1583,7 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
 
             {/* Strictly spoiler-free live status cues */}
             <div className="stage-cue-row" role="status" aria-live="polite">
-              {ringLayout.sideOnBlocked && !torsionLocked ? (
+              {sample !== 'cyclohexane' && ringLayout.sideOnBlocked && !torsionLocked ? (
                 <button
                   type="button"
                   className="stage-cue-btn"
@@ -1182,10 +1602,24 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
                       ? locale === 'vi'
                         ? 'Đã căn 180° đối song — Mở khóa E2 → (E)-but-2-ene!'
                         : '180° anti-periplanar aligned — E2 → (E)-but-2-ene unlocked!'
-                      : locale === 'vi'
-                        ? 'Hoàn thành thử thách!'
-                        : 'Challenge solved!'}
+                      : sample === 'cyclohexane'
+                        ? locale === 'vi'
+                          ? 'Đã lật sang Ghế 2 (lưỡng xích đạo eq, eq)!'
+                          : 'Flipped to diequatorial Chair 2 (eq, eq)!'
+                        : locale === 'vi'
+                          ? 'Hoàn thành thử thách!'
+                          : 'Challenge solved!'}
                   </span>
+                </span>
+              ) : sample === 'cyclohexane' ? (
+                <span className="stage-cue-pill">
+                  {challenge === 'chair' && !challengeUnlocked
+                    ? locale === 'vi'
+                      ? 'Kéo điểm đỏ trên C1 hoặc thanh lật ghế để tự tìm cấu dạng bền nhất'
+                      : 'Drag the C1 handle or scrub the flip bar to find the most stable chair'
+                    : locale === 'vi'
+                      ? 'Kéo điểm đỏ trên C1 hoặc bấm Chạy để lật ghế 3D'
+                      : 'Drag the C1 handle or press Play to flip the chair in 3D'}
                 </span>
               ) : sample === 'e2' && model.e2Alignment?.altHAntiAligned ? (
                 <span className="stage-cue-pill stage-cue-pill--blocked">
@@ -1210,18 +1644,20 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
           </div>
 
           <div className="stage-float-tr" role="toolbar">
-            <button
-              type="button"
-              className={`hud-btn ${viewMode === 'newman' ? 'is-active' : ''}`}
-              aria-pressed={viewMode === 'newman'}
-              onClick={() => {
-                onViewportChange?.();
-                setViewMode((v) => (v === 'newman' ? 'default' : 'newman'));
-              }}
-            >
-              <Eye size={14} aria-hidden="true" />
-              <span>{locale === 'vi' ? 'Chiếu Newman' : 'Newman View'}</span>
-            </button>
+            {sample !== 'cyclohexane' && (
+              <button
+                type="button"
+                className={`hud-btn ${viewMode === 'newman' ? 'is-active' : ''}`}
+                aria-pressed={viewMode === 'newman'}
+                onClick={() => {
+                  onViewportChange?.();
+                  setViewMode((v) => (v === 'newman' ? 'default' : 'newman'));
+                }}
+              >
+                <Eye size={14} aria-hidden="true" />
+                <span>{locale === 'vi' ? 'Chiếu Newman' : 'Newman View'}</span>
+              </button>
+            )}
             <button
               type="button"
               className={`hud-btn ${showVdw ? 'is-active' : ''}`}
@@ -1285,7 +1721,98 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
         {/* Bottom tactile control dock */}
         <div className="reaction-ruler-dock">
           <div className="ruler-bar">
-            {sample === 'e2' && e2Unlocked ? (
+            {sample === 'cyclohexane' ? (
+              <>
+                {!(challenge === 'chair' && !challengeUnlocked) && (
+                  <button
+                    type="button"
+                    className="play-dial"
+                    aria-label={
+                      chairPlaying
+                        ? locale === 'vi'
+                          ? 'Tạm dừng lật ghế'
+                          : 'Pause ring flip'
+                        : locale === 'vi'
+                          ? 'Lật ghế tự động'
+                          : 'Play ring flip'
+                    }
+                    onClick={() => {
+                      onViewportChange?.();
+                      if (!chairPlaying && flip >= 0.99) setFlip(0);
+                      setChairPlaying((p) => !p);
+                    }}
+                  >
+                    {chairPlaying ? <Pause size={16} aria-hidden="true" /> : <Play size={16} aria-hidden="true" />}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="icon-action"
+                  aria-label={locale === 'vi' ? 'Về Ghế 1' : 'Reset to Chair 1'}
+                  title={locale === 'vi' ? 'Về Ghế 1' : 'Reset to Chair 1'}
+                  onClick={handleRetry}
+                >
+                  <RotateCcw size={15} aria-hidden="true" />
+                </button>
+                {undoFlip !== null && (
+                  <button
+                    type="button"
+                    className="icon-action"
+                    aria-label={locale === 'vi' ? 'Hoàn tác' : 'Undo'}
+                    title={locale === 'vi' ? 'Hoàn tác' : 'Undo'}
+                    onClick={() => {
+                      onViewportChange?.();
+                      setChairPlaying(false);
+                      setFlip(undoFlip);
+                      setUndoFlip(null);
+                    }}
+                  >
+                    <Undo2 size={15} aria-hidden="true" />
+                  </button>
+                )}
+                <div className="ruler-track-wrap">
+                  <label className="sr-only" htmlFor="chair-flip-slider">
+                    {locale === 'vi' ? 'Tiến trình lật ghế Cyclohexane' : 'Cyclohexane ring flip progress'}
+                  </label>
+                  <input
+                    id="chair-flip-slider"
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={flip}
+                    onChange={(e) => handleManualFlipChange(parseFloat(e.target.value))}
+                    onKeyDown={(e) => {
+                      if (e.key === 'ArrowRight') {
+                        e.preventDefault();
+                        handleManualFlipChange(flip + (e.shiftKey ? 0.1 : 0.04));
+                      } else if (e.key === 'ArrowLeft') {
+                        e.preventDefault();
+                        handleManualFlipChange(flip - (e.shiftKey ? 0.1 : 0.04));
+                      }
+                    }}
+                    className="ruler-range"
+                  />
+                  <div className="ruler-stages">
+                    {CYCLOHEXANE_LANDMARKS.filter((_, idx) => idx === 0 || idx === 1 || idx === 3 || idx === 6).map(
+                      (lm) => (
+                        <span
+                          key={lm.id}
+                          className="ruler-stage-mark"
+                          style={{ left: `${lm.s * 100}%` }}
+                        >
+                          {lm.label[locale]}
+                        </span>
+                      )
+                    )}
+                  </div>
+                </div>
+                <div className="ruler-readout">
+                  <span className="ruler-coord-label">{locale === 'vi' ? 'Lật' : 'Flip'}</span>
+                  <span className="ruler-coord-val">{Math.round(flip * 100)}%</span>
+                </div>
+              </>
+            ) : sample === 'e2' && e2Unlocked ? (
               <>
                 <button
                   type="button"
@@ -1415,7 +1942,7 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
 
           <section className="monograph-section">
             <h2 className="section-heading">
-              {locale === 'vi' ? 'Chế độ tự do & 3 thử thách 3D' : 'Free Sandbox & 3D Challenges'}
+              {locale === 'vi' ? 'Chế độ tự do & 4 thử thách 3D' : 'Free Sandboxes & 3D Challenges'}
             </h2>
             <div className="preset-grid">
               <button
@@ -1424,6 +1951,13 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
                 onClick={() => selectMode('butane', 'none')}
               >
                 {locale === 'vi' ? 'Butane (Tự do)' : 'Butane (Free)'}
+              </button>
+              <button
+                type="button"
+                className={`segment-btn ${sample === 'cyclohexane' && challenge === 'none' ? 'is-active' : ''}`}
+                onClick={() => selectMode('cyclohexane', 'none', 'methyl')}
+              >
+                {locale === 'vi' ? 'Lật ghế Cyclohexane' : 'Chair Flip (Free)'}
               </button>
               <button
                 type="button"
@@ -1446,7 +1980,43 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
               >
                 {locale === 'vi' ? 'Thử thách 3: Kích hoạt E2' : 'Challenge 3: Make E2 Happen'}
               </button>
+              <button
+                type="button"
+                className={`segment-btn ${challenge === 'chair' ? 'is-active' : ''}`}
+                onClick={() => selectMode('cyclohexane', 'chair', 'trans12')}
+              >
+                {locale === 'vi' ? 'Thử thách 4: Lật ghế 1,2' : 'Challenge 4: Chair Flip'}
+              </button>
             </div>
+
+            {sample === 'cyclohexane' && challenge === 'none' && (
+              <div className="conformation-toggle-row">
+                {(
+                  [
+                    ['cyclohexane', 'C₆H₁₂'],
+                    ['methyl', 'Me-C₆H₁₁'],
+                    ['cis12', 'cis-1,2'],
+                    ['trans12', 'trans-1,2']
+                  ] as Array<[CyclohexanePresetId, string]>
+                ).map(([pid, lbl]) => (
+                  <button
+                    key={pid}
+                    type="button"
+                    className={`mini-chip ${chairPreset === pid ? 'is-active' : ''}`}
+                    aria-pressed={chairPreset === pid}
+                    onClick={() => {
+                      onViewportChange?.();
+                      setChairPlaying(false);
+                      setChairPreset(pid);
+                      setFlip(0);
+                      setUndoFlip(null);
+                    }}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+            )}
 
             {sample === 'butane' && challenge === 'none' && (
               <div className="conformation-toggle-row">
@@ -1543,7 +2113,114 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
             </section>
           )}
 
-          {/* Synchronized 2D Newman Projection (replaced by live E2 reaction metrics during elimination playback!) */}
+          {/* Synchronized 2D Newman Projection OR Cyclohexane Axial/Equatorial & 1,3-Diaxial Inspector */}
+          {sample === 'cyclohexane' && model.chair ? (
+            <>
+              <section className="monograph-section">
+                <div className="section-head-row">
+                  <h2 className="section-heading">
+                    {locale === 'vi' ? 'Trạng thái trục / xích đạo & tương tác lập thể' : 'Axial / Equatorial & Steric Clashes'}
+                  </h2>
+                  <span className="mono-figure">
+                    {hideSpoilers ? `${Math.round(flip * 100)}%` : model.chair.stage.label[locale]}
+                  </span>
+                </div>
+
+                {model.chair.substituentStatuses.length > 0 ? (
+                  <div className="chair-sub-list">
+                    {model.chair.substituentStatuses.map((st) => (
+                      <div key={`sub-${st.carbonIndex}-${st.face}`} className="chair-sub-row">
+                        <span>
+                          <strong>C{st.carbonIndex + 1} CH₃</strong> (
+                          {st.face === 'up'
+                            ? locale === 'vi'
+                              ? 'hướng lên'
+                              : 'up'
+                            : locale === 'vi'
+                              ? 'hướng xuống'
+                              : 'down'}
+                          )
+                        </span>
+                        <span
+                          className={`chair-sub-tag ${
+                            st.orientation === 'axial'
+                              ? 'chair-sub-tag--axial'
+                              : st.orientation === 'equatorial'
+                                ? 'chair-sub-tag--equatorial'
+                                : ''
+                          }`}
+                        >
+                          {st.orientation === 'axial'
+                            ? locale === 'vi'
+                              ? 'Trục (ax)'
+                              : 'Axial (ax)'
+                            : st.orientation === 'equatorial'
+                              ? locale === 'vi'
+                                ? 'Xích đạo (eq)'
+                                : 'Equatorial (eq)'
+                              : locale === 'vi'
+                                ? 'Đang lật'
+                                : 'Flipping'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="body-copy-sm">{CYCLOHEXANE_PRESETS.cyclohexane.summary[locale]}</p>
+                )}
+
+                {model.chair.diaxialClashes.length > 0 && (() => {
+                  const flagpoleClashes = model.chair.diaxialClashes.filter((c) => c.kind === 'flagpole' && c.isClashing);
+                  const diaxialActive = model.chair.diaxialClashes.filter((c) => c.kind === '1,3-diaxial' && c.isClashing);
+                  if (flagpoleClashes.length > 0) {
+                    const minD = Math.min(...flagpoleClashes.map((c) => c.distanceAng));
+                    return (
+                      <div className="chair-clash-badge" style={{ marginTop: '8px' }}>
+                        {locale === 'vi'
+                          ? `Va chạm cột cờ (flagpole C1–C4, ${minD.toFixed(2)} Å)`
+                          : `Flagpole clash (C1–C4 boat, ${minD.toFixed(2)} Å)`}
+                      </div>
+                    );
+                  }
+                  if (diaxialActive.length > 0) {
+                    const minD = Math.min(...diaxialActive.map((c) => c.distanceAng));
+                    return (
+                      <div className="chair-clash-badge" style={{ marginTop: '8px' }}>
+                        {locale === 'vi'
+                          ? `Va chạm 1,3-diaxial (${minD.toFixed(2)} Å)`
+                          : `1,3-Diaxial clash (${minD.toFixed(2)} Å)`}
+                      </div>
+                    );
+                  }
+                  const minAll = Math.min(...model.chair.diaxialClashes.map((c) => c.distanceAng));
+                  return (
+                    <div className="chair-clash-badge is-clear" style={{ marginTop: '8px' }}>
+                      {locale === 'vi'
+                        ? `Không cản trở 1,3-diaxial (≥ ${minAll.toFixed(2)} Å)`
+                        : `No 1,3-diaxial clash (≥ ${minAll.toFixed(2)} Å)`}
+                    </div>
+                  );
+                })()}
+              </section>
+
+              {!hideSpoilers && (
+                <section className="monograph-section">
+                  <h2 className="section-heading">
+                    {locale === 'vi' ? 'Đường cong thế năng lật ghế' : 'Ring-Flip Energy Profile'}
+                  </h2>
+                  <CyclohexaneEnergySvg
+                    presetId={chairPreset}
+                    flip={flip}
+                    locale={locale}
+                    onSelectFlip={handleManualFlipChange}
+                  />
+                  <p className="body-copy-sm" style={{ marginTop: '8px' }}>
+                    {CYCLOHEXANE_PRESETS[chairPreset].summary[locale]}
+                  </p>
+                </section>
+              )}
+            </>
+          ) : (
           <section className="monograph-section">
             {isE2Eliminating && e2PlaybackMetrics ? (
               <>
@@ -1584,6 +2261,7 @@ export const ConformationLab: React.FC<ConformationLabProps> = ({
               </>
             )}
           </section>
+          )}
 
           {/* Qualitative Periodic Butane Energy Curve (hidden during unsolved challenges to prevent spoilers!) */}
           {sample === 'butane' && !hideSpoilers && (

@@ -102,6 +102,12 @@ import {
   moveTorsionDrag,
   startTorsionDrag
 } from '../../components/torsionDrag';
+import {
+  buildCyclohexaneConformation,
+  cyclohexaneQualitativeEnergy,
+  evaluateChairFlipChallenge,
+  evaluateCyclohexaneRing
+} from '../cyclohexane';
 import { signedDihedralDeg } from '../math';
 import { BUNDLED_MOLECULES, findBundledMolecule } from '../bundledMolecules';
 import { buildCacheKey } from '../moleculeCache';
@@ -1445,22 +1451,173 @@ describe('v1.1–v1.3 Olympiad Scientific & Engineering Invariants', () => {
     // 6. URL contract: free round-trip vs spoiler-free challenge URLs (neutral challenge=e2 + legacy anti alias)
     const freeState = parseLessonStateFromSearch('?mode=reactions&lesson=conformation&sample=butane&phi=60&lang=vi');
     expect(freeState.lesson).toBe('conformation');
-    expect(freeState.conformation).toEqual({ sample: 'butane', phi: 60, challenge: 'none' });
+    expect(freeState.conformation).toMatchObject({ sample: 'butane', phi: 60, challenge: 'none' });
     expect(serializeLessonStateToSearch(freeState)).toContain('lesson=conformation&sample=butane&phi=60');
 
     // Challenge URL MUST ignore incoming phi=180 and omit phi on serialization!
     const chState = parseLessonStateFromSearch('?mode=reactions&lesson=conformation&sample=butane&challenge=lowest&phi=180&lang=vi');
-    expect(chState.conformation).toEqual({ sample: 'butane', phi: 25, challenge: 'lowest' });
+    expect(chState.conformation).toMatchObject({ sample: 'butane', phi: 25, challenge: 'lowest' });
     const chUrl = serializeLessonStateToSearch(chState);
     expect(chUrl).toContain('lesson=conformation&sample=butane&challenge=lowest');
     expect(chUrl).not.toContain('phi=');
 
     const e2Ch = parseLessonStateFromSearch('?mode=reactions&lesson=conformation&sample=e2&challenge=e2&phi=180&lang=en');
-    expect(e2Ch.conformation).toEqual({ sample: 'e2', phi: 90, challenge: 'e2' });
+    expect(e2Ch.conformation).toMatchObject({ sample: 'e2', phi: 90, challenge: 'e2' });
     expect(serializeLessonStateToSearch(e2Ch)).toContain('challenge=e2');
     expect(serializeLessonStateToSearch(e2Ch)).not.toContain('phi=');
 
     const legacyAnti = parseLessonStateFromSearch('?mode=reactions&lesson=conformation&sample=e2&challenge=anti&lang=vi');
     expect(legacyAnti.conformation.challenge).toBe('e2');
+  });
+
+  it('v3.1 Cyclohexane Chair Flip: exact 1.54 Å ring bonds, realistic angles, preserved UP/DOWN & cis/trans stereochemistry, and 1,3-diaxial steric clash relief', () => {
+    // 1. Sweep s in [0, 1] at 101 points: all 6 ring C-C bonds stay 1.540 ± 0.002 Å, angles in [105°, 122°], smooth motion
+    let prevRing: Vec3[] | null = null;
+    for (let i = 0; i <= 100; i++) {
+      const s = i / 100;
+      const ring = evaluateCyclohexaneRing(s);
+      expect(ring.length).toBe(6);
+      for (let k = 0; k < 6; k++) {
+        const bondLen = distance3(ring[k], ring[(k + 1) % 6]);
+        expect(Math.abs(bondLen - 1.54)).toBeLessThan(0.002);
+        const intAng = angleDeg(ring[(k + 5) % 6], ring[k], ring[(k + 1) % 6]);
+        expect(intAng).toBeGreaterThan(105);
+        expect(intAng).toBeLessThan(122);
+        if (i === 0 || i === 100) {
+          expect(intAng).toBeCloseTo(109.47, 1);
+        }
+        if (prevRing) {
+          expect(distance3(ring[k], prevRing[k])).toBeLessThan(0.14);
+        }
+      }
+      prevRing = ring;
+    }
+
+    // 2. Methylcyclohexane: Chair 1 axial (1,3-diaxial clash) -> Chair 2 equatorial (clash relieved)
+    const meC1 = buildCyclohexaneConformation('methyl', 0);
+    const meC2 = buildCyclohexaneConformation('methyl', 1);
+    expect(meC1.substituentStatuses[0].orientation).toBe('axial');
+    expect(meC2.substituentStatuses[0].orientation).toBe('equatorial');
+    expect(meC1.diaxialClashes.every((c) => c.isClashing)).toBe(true);
+    expect(meC2.diaxialClashes.every((c) => !c.isClashing)).toBe(true);
+    expect(meC1.energy).toBeGreaterThan(meC2.energy);
+
+    // 3. cis-1,2-dimethylcyclohexane: (ax, eq) <-> (eq, ax) equal chair energy
+    const cis1 = buildCyclohexaneConformation('cis12', 0);
+    const cis2 = buildCyclohexaneConformation('cis12', 1);
+    expect(cis1.substituentStatuses.map((x) => x.orientation)).toEqual(['axial', 'equatorial']);
+    expect(cis2.substituentStatuses.map((x) => x.orientation)).toEqual(['equatorial', 'axial']);
+    expect(cis1.energy).toBeCloseTo(cis2.energy, 6);
+
+    // 4. trans-1,2-dimethylcyclohexane: diaxial (ax, ax) -> diequatorial (eq, eq), stereocenters NEVER invert!
+    const trans1 = buildCyclohexaneConformation('trans12', 0);
+    const trans2 = buildCyclohexaneConformation('trans12', 1);
+    expect(trans1.substituentStatuses.map((x) => x.orientation)).toEqual(['axial', 'axial']);
+    expect(trans2.substituentStatuses.map((x) => x.orientation)).toEqual(['equatorial', 'equatorial']);
+    expect(trans1.energy).toBeGreaterThan(trans2.energy);
+
+    // Verify exact tetrahedral exocyclic H-C-Me / C1 stereocenter preservation across the entire flip!
+    const getPosMap = (conf: ReturnType<typeof buildCyclohexaneConformation>) =>
+      new Map(conf.atoms.map((a) => [a.id, a.pos]));
+    const pm0 = getPosMap(trans1);
+    const refC1Hand = cipHandedness(
+      pm0.get('c1')!,
+      pm0.get('c2')!,
+      pm0.get('c6')!,
+      pm0.get('me_c1_up')!,
+      pm0.get('h_c1_down')!
+    );
+    const refC2Hand = cipHandedness(
+      pm0.get('c2')!,
+      pm0.get('c1')!,
+      pm0.get('c3')!,
+      pm0.get('me_c2_down')!,
+      pm0.get('h_c2_up')!
+    );
+    for (let i = 0; i <= 20; i++) {
+      const pm = getPosMap(buildCyclohexaneConformation('trans12', i / 20));
+      expect(
+        angleDeg(pm.get('me_c1_up')!, pm.get('c1')!, pm.get('h_c1_down')!)
+      ).toBeCloseTo(109.47, 1);
+      expect(
+        cipHandedness(pm.get('c1')!, pm.get('c2')!, pm.get('c6')!, pm.get('me_c1_up')!, pm.get('h_c1_down')!)
+      ).toBe(refC1Hand);
+      expect(
+        cipHandedness(pm.get('c2')!, pm.get('c1')!, pm.get('c3')!, pm.get('me_c2_down')!, pm.get('h_c2_up')!)
+      ).toBe(refC2Hand);
+    }
+
+    // 5. Qualitative energy landmarks: Half-Chair > Boat > Twist-Boat > Chair
+    expect(cyclohexaneQualitativeEnergy('cyclohexane', 0.22)).toBeGreaterThan(
+      cyclohexaneQualitativeEnergy('cyclohexane', 0.5)
+    );
+    expect(cyclohexaneQualitativeEnergy('cyclohexane', 0.5)).toBeGreaterThan(
+      cyclohexaneQualitativeEnergy('cyclohexane', 0.4)
+    );
+    expect(cyclohexaneQualitativeEnergy('cyclohexane', 0.4)).toBeGreaterThan(
+      cyclohexaneQualitativeEnergy('cyclohexane', 0)
+    );
+    expect(evaluateChairFlipChallenge(0.95)).toBe(true);
+    expect(evaluateChairFlipChallenge(0.5)).toBe(false);
+
+    // 5b. Exact staggered Chair 1/Chair 2 methyl torsions (180°, ±60°) + nonbonded H···H steric sanity + Boat flagpole detection
+    for (const sVal of [0, 1]) {
+      const mc = buildCyclohexaneConformation('methyl', sVal);
+      const mp = getPosMap(mc);
+      const torsions = [1, 2, 3]
+        .map((i) =>
+          Math.abs(
+            signedDihedralDeg(mp.get(`me_c1_up_h${i}`)!, mp.get('me_c1_up')!, mp.get('c1')!, mp.get('h_c1_down')!)
+          )
+        )
+        .sort((a, b) => a - b);
+      expect(torsions[0]).toBeCloseTo(60, 0);
+      expect(torsions[1]).toBeCloseTo(60, 0);
+      expect(torsions[2]).toBeCloseTo(180, 0);
+    }
+
+    // Nonbonded H···H clearance across entire flip on methyl, cis12, trans12 (no 1.06 Å unphysical overlap!)
+    for (const preset of ['methyl', 'cis12', 'trans12'] as const) {
+      for (let i = 0; i <= 50; i++) {
+        const conf = buildCyclohexaneConformation(preset, i / 50);
+        const bondSet = new Set<string>();
+        for (const b of conf.bonds) {
+          bondSet.add(`${b.from}|${b.to}`);
+          bondSet.add(`${b.to}|${b.from}`);
+        }
+        const hydrogens = conf.atoms.filter((a) => a.element === 'H');
+        for (let a = 0; a < hydrogens.length; a++) {
+          for (let b = a + 1; b < hydrogens.length; b++) {
+            const ha = hydrogens[a];
+            const hb = hydrogens[b];
+            // Skip geminal H's sharing the same carbon (1.78 Å)
+            const sameParent =
+              ha.id.slice(0, ha.id.lastIndexOf('_')) === hb.id.slice(0, hb.id.lastIndexOf('_'));
+            if (sameParent) continue;
+            const d = distance3(ha.pos, hb.pos);
+            expect(d).toBeGreaterThan(1.42);
+          }
+        }
+      }
+    }
+
+    // Boat (s=0.50) methylcyclohexane honestly reports flagpole clash rather than claiming clear!
+    const meBoat = buildCyclohexaneConformation('methyl', 0.5);
+    expect(meBoat.diaxialClashes.some((c) => c.kind === 'flagpole' && c.isClashing)).toBe(true);
+
+    // 6. Cyclohexane URL contract: free round-trip vs spoiler-free challenge=chair (ignores s=1)
+    const chFree = parseLessonStateFromSearch('?mode=reactions&lesson=conformation&sample=cyclohexane&sub=cis12&s=0.50&lang=vi');
+    expect(chFree.conformation.sample).toBe('cyclohexane');
+    expect(chFree.conformation.chairPreset).toBe('cis12');
+    expect(chFree.conformation.flip).toBeCloseTo(0.5, 4);
+    expect(serializeLessonStateToSearch(chFree)).toContain('sample=cyclohexane&sub=cis12&s=0.50');
+
+    const chChallenge = parseLessonStateFromSearch('?mode=reactions&lesson=conformation&sample=cyclohexane&challenge=chair&s=1&lang=vi');
+    expect(chChallenge.conformation.challenge).toBe('chair');
+    expect(chChallenge.conformation.chairPreset).toBe('trans12');
+    expect(chChallenge.conformation.flip).toBe(0);
+    const chChallengeUrl = serializeLessonStateToSearch(chChallenge);
+    expect(chChallengeUrl).toContain('sample=cyclohexane&challenge=chair');
+    expect(chChallengeUrl).not.toContain('&s=');
   });
 });

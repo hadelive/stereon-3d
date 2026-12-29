@@ -13,13 +13,16 @@ import type { CameraPreset } from './components/MoleculeViewer3D';
 export type StudioMode = 'reactions' | 'vsepr' | 'crystals' | 'explore';
 export type LessonId = 'chirality' | 'field' | 'pathway' | 'conformation' | null;
 
-export type ConformationSampleUrlId = 'butane' | 'e2';
-export type ConformationChallengeUrlId = 'none' | 'lowest' | 'highest' | 'e2';
+export type ConformationSampleUrlId = 'butane' | 'e2' | 'cyclohexane';
+export type ConformationChallengeUrlId = 'none' | 'lowest' | 'highest' | 'e2' | 'chair';
+export type ChairPresetUrlId = 'cyclohexane' | 'methyl' | 'cis12' | 'trans12';
 
 export interface ConformationUrlState {
   sample: ConformationSampleUrlId;
   phi: number;
   challenge: ConformationChallengeUrlId;
+  chairPreset?: ChairPresetUrlId;
+  flip?: number;
 }
 
 export type CrystalId = 'nacl' | 'cscl' | 'diamond' | 'fcc' | 'bcc' | 'zns' | 'caf2' | 'hcp';
@@ -307,20 +310,27 @@ export function parseLessonStateFromSearch(search: string): LessonUrlState {
   const pathwayStep: PathwayStepId =
     stepRaw === 'A' || stepRaw === 'B' || stepRaw === 'C' || stepRaw === 'D' ? stepRaw : 'A';
 
-  // v3.0 Conformation & Newman challenge state
+  // v3.0 / v3.1 Conformation, Newman & Cyclohexane Chair Flip state
   const chRaw = params.get('challenge');
   const confChallenge: ConformationChallengeUrlId =
-    chRaw === 'lowest' || chRaw === 'highest'
+    chRaw === 'lowest' || chRaw === 'highest' || chRaw === 'chair'
       ? chRaw
       : chRaw === 'e2' || chRaw === 'anti'
         ? 'e2'
         : 'none';
+  const rawConfSample = params.get('sample');
   let confSample: ConformationSampleUrlId =
-    params.get('sample') === 'e2' ? 'e2' : 'butane';
+    rawConfSample === 'e2'
+      ? 'e2'
+      : rawConfSample === 'cyclohexane'
+        ? 'cyclohexane'
+        : 'butane';
   if (confChallenge === 'lowest' || confChallenge === 'highest') {
     confSample = 'butane';
   } else if (confChallenge === 'e2') {
     confSample = 'e2';
+  } else if (confChallenge === 'chair') {
+    confSample = 'cyclohexane';
   }
   const phiRaw = params.get('phi');
   const parsedPhi = phiRaw !== null ? Number(phiRaw) : Number.NaN;
@@ -337,6 +347,25 @@ export function parseLessonStateFromSearch(search: string): LessonUrlState {
         : confChallenge === 'e2'
           ? 90
           : normalizedPhi;
+
+  const chairSubRaw = params.get('sub');
+  const chairPreset: ChairPresetUrlId =
+    confChallenge === 'chair'
+      ? 'trans12'
+      : chairSubRaw === 'cyclohexane' ||
+          chairSubRaw === 'methyl' ||
+          chairSubRaw === 'cis12' ||
+          chairSubRaw === 'trans12'
+        ? chairSubRaw
+        : 'methyl';
+  const rawFlip = params.get('s');
+  const parsedFlip = rawFlip !== null ? Number(rawFlip) : Number.NaN;
+  const confFlip =
+    confChallenge === 'chair'
+      ? 0
+      : Number.isFinite(parsedFlip)
+        ? clamp(parsedFlip, 0, 1)
+        : 0;
 
   return {
     mode,
@@ -362,7 +391,13 @@ export function parseLessonStateFromSearch(search: string): LessonUrlState {
     field: { geometry, complex, orbital, elongation },
     pathwayRoute,
     pathwayStep,
-    conformation: { sample: confSample, phi: confPhi, challenge: confChallenge }
+    conformation: {
+      sample: confSample,
+      phi: confPhi,
+      challenge: confChallenge,
+      chairPreset,
+      flip: confFlip
+    }
   };
 }
 
@@ -387,13 +422,18 @@ export function serializeLessonStateToSearch(state: LessonUrlState): string {
       const effSample: ConformationSampleUrlId =
         state.conformation.challenge === 'e2'
           ? 'e2'
-          : state.conformation.challenge === 'lowest' || state.conformation.challenge === 'highest'
-            ? 'butane'
-            : state.conformation.sample;
+          : state.conformation.challenge === 'chair'
+            ? 'cyclohexane'
+            : state.conformation.challenge === 'lowest' || state.conformation.challenge === 'highest'
+              ? 'butane'
+              : state.conformation.sample;
       params.set('sample', effSample);
       if (state.conformation.challenge !== 'none') {
-        // Challenge URLs intentionally omit phi so shared links always open unsolved!
+        // Challenge URLs intentionally omit phi / s so shared links always open unsolved!
         params.set('challenge', state.conformation.challenge);
+      } else if (effSample === 'cyclohexane') {
+        params.set('sub', state.conformation.chairPreset ?? 'methyl');
+        params.set('s', clamp(state.conformation.flip ?? 0, 0, 1).toFixed(2));
       } else {
         const cleanPhi = Math.round(((state.conformation.phi % 360) + 360) % 360) % 360;
         params.set('phi', String(cleanPhi));

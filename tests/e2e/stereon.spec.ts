@@ -630,4 +630,57 @@ test.describe('Stereon 3D v1.0 Production E2E Suite', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('v3.1 Cyclohexane Chair Flip: spoiler-free Challenge 4, vertical C1 3D drag + Undo, ax/eq exchange, 1,3-diaxial clash relief, and cis-1,2 parity', async ({
+    page
+  }) => {
+    const errors = trackRuntimeErrors(page);
+
+    // 1. Challenge 4 with spoiled s=1 MUST reset to unsolved 0% diaxial trans-1,2 with hidden energy curve & NO Play bypass
+    await page.goto('/?mode=reactions&lesson=conformation&sample=cyclohexane&challenge=chair&s=1&lang=vi');
+    await expect(page.locator('.studio-switcher .index-link')).toHaveCount(4);
+    await expect(page.locator('.three-canvas-host canvas')).toHaveCount(1);
+    await expect(page.locator('.ruler-coord-val')).toHaveText('0%');
+    await expect(page.locator('.butane-energy-svg')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Lật ghế tự động' })).toHaveCount(0);
+    await expect(page.locator('.chair-sub-tag--axial')).toHaveCount(2);
+    await expect(page.locator('.chair-clash-badge')).toContainText('Va chạm 1,3-diaxial');
+
+    // Direct drag on C1 handle flips ring smoothly & enables Undo
+    const handle = page.locator('.chair-flip-knob');
+    await expect(handle).toBeVisible();
+    const hBox = await handle.boundingBox();
+    expect(hBox).not.toBeNull();
+    const hx = hBox!.x + hBox!.width / 2;
+    const hy = hBox!.y + hBox!.height / 2;
+    await page.mouse.move(hx, hy);
+    await page.mouse.down();
+    await page.mouse.move(hx, hy + 65, { steps: 8 });
+    await page.mouse.up();
+
+    const pctAfterDrag = parseInt((await page.locator('.ruler-coord-val').textContent()) ?? '0', 10);
+    expect(pctAfterDrag).toBeGreaterThan(25);
+    await page.getByRole('button', { name: 'Hoàn tác' }).click();
+    await expect(page.locator('.ruler-coord-val')).toHaveText('0%');
+
+    // Flip to 100% Chair 2 -> solves challenge, converts both methyls to equatorial, relieves clash, reveals energy curve & Play
+    await page.locator('#chair-flip-slider').fill('1');
+    await expect(page.locator('.stage-cue-pill--solved')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Lật ghế tự động' })).toBeVisible();
+    await expect(page.locator('.chair-sub-tag--equatorial')).toHaveCount(2);
+    await expect(page.locator('.chair-clash-badge.is-clear')).toContainText('Không cản trở 1,3-diaxial');
+    await expect(page.locator('.butane-energy-svg')).toBeVisible();
+    expect(page.url()).not.toContain('&s=');
+
+    // 2. Free Chair Flip -> cis-1,2-dimethylcyclohexane preserves (ax, eq) <-> (eq, ax)
+    await page.getByRole('button', { name: 'Lật ghế Cyclohexane' }).click();
+    await page.getByRole('button', { name: 'cis-1,2', exact: true }).click();
+    await expect(page.locator('.chair-sub-tag--axial')).toHaveCount(1);
+    await expect(page.locator('.chair-sub-tag--equatorial')).toHaveCount(1);
+    await page.locator('#chair-flip-slider').fill('1');
+    await expect(page.locator('.chair-sub-tag--axial')).toHaveCount(1);
+    await expect(page.locator('.chair-sub-tag--equatorial')).toHaveCount(1);
+
+    expect(errors).toEqual([]);
+  });
 });
